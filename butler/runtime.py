@@ -20,6 +20,7 @@ class Runtime:
         self._devices = ([], [])
         self._call: LiveCall | None = None
         self._session: asyncio.Task | None = None
+        self._discovery: asyncio.Task | None = None
         self._ending = False
         self._playback = self._new_playback()
 
@@ -33,6 +34,8 @@ class Runtime:
     async def refresh(self) -> None:
         if self._session:
             return
+        if self._discovery:
+            self._discovery.cancel()
         settings = Settings.load()
         if settings.voice_url != self._settings.voice_url:
             await self._playback.close()
@@ -41,14 +44,19 @@ class Runtime:
         self._settings = settings
         self.emit("call", "idle")
         self.emit("key_available", bool(settings.api_key))
+        # An absent VCClient can take seconds to refuse a TCP connection on Windows.
+        # It must never delay a call, a mute action or a hangup.
+        self._discovery = asyncio.create_task(self._find_models(settings.voice_url))
         try:
             self._devices = await asyncio.to_thread(list_devices)
             self.emit("devices", *self._devices)
         except Exception:
             self._devices = ([], [])
             self.emit("devices", [], [], "无法列出音频设备，请检查 Windows 声音设置并刷新。")
+
+    async def _find_models(self, url: str) -> None:
         try:
-            models = await VoiceClient(settings.voice_url).list_models()
+            models = await VoiceClient(url).list_models()
             self.emit("models", models)
         except VoiceError as exc:
             self.emit("models", [], str(exc))
@@ -144,3 +152,9 @@ class Runtime:
                         await asyncio.gather(call.stop(), self._playback.close())
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(session, timeout=5)
+
+    async def shutdown(self) -> None:
+        if self._discovery:
+            self._discovery.cancel()
+            await asyncio.gather(self._discovery, return_exceptions=True)
+        await self.hangup()

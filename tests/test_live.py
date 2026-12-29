@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -16,6 +15,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameProcessor
 
 from butler import live
+from tests.fake_live import FakePortAudio, FakeWebSocket
 
 
 class Probe(FrameProcessor):
@@ -33,96 +33,6 @@ class Probe(FrameProcessor):
         if isinstance(frame, InterruptionFrame):
             self.interrupted.set()
         await self.push_frame(frame, direction)
-
-
-class FakePortAudio:
-    def __init__(self):
-        self.opened, self.writes = [], []
-        self.terminated = self.disconnected = self.fail_open = False
-
-    def open(self, **kwargs):
-        self.opened.append(kwargs)
-        if self.fail_open:
-            raise OSError("device missing")
-        if "input" in kwargs:
-            self.callback = kwargs["stream_callback"]
-        return SimpleNamespace(
-            start_stream=lambda: None,
-            get_input_latency=lambda: 0.02,
-            stop_stream=lambda: None,
-            is_active=lambda: not self.disconnected,
-            write=self.writes.append,
-            close=lambda: kwargs.update(closed=True),
-        )
-
-    def terminate(self):
-        self.terminated = True
-
-    def get_format_from_width(self, width):
-        return width
-
-    def get_device_count(self):
-        return 2
-
-    def get_device_info_by_index(self, index):
-        return {
-            "index": index,
-            "hostApi": 0,
-            "name": ["麦克风", "耳机"][index],
-            "maxInputChannels": 1 - index,
-            "maxOutputChannels": index,
-        }
-
-    def get_host_api_info_by_index(self, index):
-        return {"name": "MME"}
-
-    def get_default_input_device_info(self):
-        return self.get_device_info_by_index(0)
-
-    def get_default_output_device_info(self):
-        return self.get_device_info_by_index(1)
-
-
-class FakeWebSocket:
-    def __init__(self):
-        self.received = asyncio.Queue()
-        self.sent = asyncio.Queue()
-        self.setups = []
-        self.closed = 0
-        self.refusal = None
-
-    @asynccontextmanager
-    async def connect(self, uri, **kwargs):
-        assert "BidiGenerateContent" in uri
-        if self.refusal:
-            raise self.refusal
-        try:
-            yield self
-        finally:
-            self.closed += 1
-
-    async def recv(self, **kwargs):
-        value = await self.received.get()
-        if isinstance(value, Exception):
-            raise value
-        return json.dumps(value).encode()
-
-    async def send(self, data):
-        msg = json.loads(data)
-        if "setup" in msg:
-            self.setups.append(msg["setup"])
-            self.received.put_nowait({"setupComplete": {"sessionId": "mock"}})
-        else:
-            self.sent.put_nowait(msg)
-
-    async def close(self):
-        pass
-
-    def output(self, data, **extra):
-        blob = {"data": base64.b64encode(data).decode(), "mimeType": "audio/pcm;rate=24000"}
-        self.received.put_nowait(
-            {"serverContent": {"modelTurn": {"parts": [{"inlineData": blob}]}, **extra}}
-        )
 
 
 @pytest.fixture
@@ -196,9 +106,7 @@ async def test_interrupted_queued_and_late_audio_never_replays(rig):
         rig.wire.received.put_nowait({"serverContent": {"turnComplete": True}})
         rig.wire.output(b"D" * 960, turnComplete=True)
         await asyncio.wait_for(rig.probe.interrupted.wait(), 1)
-        async with asyncio.timeout(1):
-            while not rig.audio.writes:
-                await asyncio.sleep(0.01)
+        await asyncio.wait_for(rig.audio.written.wait(), 1)
         assert rig.probe.turns == [1, 2]
         assert rig.probe.audio == [(1, b"A" * 9600), (2, b"D" * 960)]
         assert rig.audio.writes == [b"D" * 960]

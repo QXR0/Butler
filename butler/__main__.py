@@ -48,18 +48,18 @@ class Desktop(QObject):
             from .runtime import Runtime
 
             runtime = Runtime(lambda name, *args: self.changed.emit(name, args))
-            await runtime.refresh()
-            while True:
-                name, args = await self._queue.get()
-                if name == "quit":
-                    break
-                await getattr(runtime, name)(*args)
+            try:
+                await runtime.refresh()
+                while True:
+                    name, args = await self._queue.get()
+                    if name == "quit":
+                        break
+                    await getattr(runtime, name)(*args)
+            finally:
+                await runtime.shutdown()
         except Exception:
-            self.changed.emit("key_available", (False,))
-            self.changed.emit("call", ("error", "启动或运行异常，请关闭窗口，检查依赖后重启。"))
-        finally:
-            if "runtime" in locals():
-                await runtime.hangup()
+            self.changed.emit("devices", ([], [], "启动或运行异常，请检查依赖后重启。"))
+            self.changed.emit("call", ("error",))
 
 
 async def check() -> None:

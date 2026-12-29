@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 
@@ -103,31 +104,34 @@ class Playback(FrameProcessor):
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def _serve(self, epoch: int, model: str, queue: asyncio.Queue[Block]) -> None:
-        try:
-            # The server only permits a single audio connection, even during a reset.
-            async with self._stream_lock:
+        # The server only permits a single audio connection, even during a reset.
+        async with self._stream_lock:
+            client = None
+            try:
                 client = self._client_factory()
-                try:
-                    await client.open(model, RATE)
-                    if self._epoch != epoch:
-                        return
-                    self._status("active")
-                    await self._pump(client, epoch, queue)
-                finally:
+                await client.open(model, RATE)
+                if self._epoch != epoch:
+                    return
+                self._status("active")
+                await self._pump(client, epoch, queue)
+            except Exception as exc:
+                if epoch != self._epoch:
+                    return
+                # Cut playback immediately, even if REST cleanup takes a timeout.
+                self._stream = None
+                self._invalidate()
+                self.metrics.voice_failures += 1
+                message = (
+                    str(exc) if isinstance(exc, VoiceError) else "变声服务中断，请重试或切回原声。"
+                )
+                self._status("error", message)
+                if self._started:
+                    await self.push_frame(InterruptionFrame())
+            finally:
+                if client is not None:
                     self.metrics.server_dropped_samples += client.dropped_samples
-                    await client.close()
-        except Exception as exc:
-            if epoch != self._epoch:
-                return
-            self._stream = None
-            self._invalidate()
-            self.metrics.voice_failures += 1
-            message = (
-                str(exc) if isinstance(exc, VoiceError) else "变声服务中断，请重试或切回原声。"
-            )
-            self._status("error", message)
-            if self._started:
-                await self.push_frame(InterruptionFrame())
+                    with suppress(VoiceError, OSError):
+                        await client.close()
 
     async def _pump(self, client: VoiceClient, epoch: int, queue: asyncio.Queue[Block]) -> None:
         playing: Reply | None = None
@@ -248,6 +252,8 @@ class Playback(FrameProcessor):
         elif isinstance(frame, OutputAudioRawFrame):
             return
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
+            if frame.metadata.get("live_turn", self._last_turn) != self._last_turn:
+                return
             reply, self._reply = self._reply, None
             if self.model_id:
                 if reply and reply.first_pcm is not None and self.state != "error":
