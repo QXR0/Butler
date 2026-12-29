@@ -1,0 +1,53 @@
+"""A real Qt event loop talks to a real background Pipecat loop in this smoke test."""
+
+from google.genai import live as sdk
+from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtWidgets import QApplication
+
+from butler import live
+from butler.__main__ import Desktop
+from butler.metrics import CallMetrics
+from butler.settings import Settings
+from butler.ui import MainWindow
+from tests.fake_live import FakePortAudio, FakeWebSocket
+
+
+def pump_until(predicate):
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.timeout.connect(lambda: loop.quit() if predicate() else None)
+    timer.start(20)
+    deadline = QTimer(singleShot=True)
+    deadline.timeout.connect(loop.quit)
+    deadline.start(8000)
+    loop.exec()
+    assert predicate()
+
+
+def test_window_close_during_call_releases_devices_and_worker(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    audio, wire = FakePortAudio(), FakeWebSocket()
+    monkeypatch.setattr(live.pyaudio, "PyAudio", lambda: audio)
+    monkeypatch.setattr(sdk, "ws_connect", wire.connect)
+    for key in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(Settings, "load", lambda: Settings("offline", voice_url="invalid"))
+    monkeypatch.setattr(CallMetrics, "save", lambda self, failed: None)
+    window = MainWindow()
+    desktop = Desktop(window)
+    window.show()
+    try:
+        pump_until(window.start.isEnabled)
+        assert not audio.opened and not wire.setups
+        window.start.click()
+        pump_until(lambda: "已接通" in window.status.text())
+        window.mute.click()
+        pump_until(lambda: "已静音" in window.status.text())
+    finally:
+        window.close()
+        desktop.shutdown()
+        app.processEvents()
+    assert not desktop._thread.is_alive()
+    assert wire.closed == 1 and len(wire.setups) == 1
+    assert len(audio.opened) == 2 and all(s["closed"] for s in audio.opened)
