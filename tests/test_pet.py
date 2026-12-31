@@ -269,3 +269,78 @@ def test_picker_failure_and_reload_keep_current_voice_independent(app, companion
     assert errors and companion.model_name == "图层测试"
     companion.set_pose("speaking", 0.5, "happy", None)
     assert companion._pose.mouth == 0.5
+
+
+@pytest.fixture
+def rig(tmp_path):
+    # A geometric test figure deliberately independent of any user artwork.
+    image = QImage(450, 480, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.fillRect(20, 30, 160, 190, QColor("#ffe2ce"))
+        painter.fillRect(275, 20, 100, 420, QColor("#6b97c8"))
+    assert image.save(str(tmp_path / "sprites.png"))
+    manifest = {
+        "format": "butler-rig-1",
+        "name": "示例",
+        "atlas": "sprites.png",
+        "head": [0, 0, 200, 240],
+        "body": [200, 0, 250, 460],
+        "chin": [100, 210],
+        "neck": [325, 24],
+        "head_scale": 1,
+        "eyes": [100, 112],
+        "eye_gap": 68,
+        "eye_width": 36,
+        "nose": [100, 146],
+        "mouth": [100, 168],
+        "eye_color": "#2fc1ff",
+    }
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return path
+
+
+def test_rig_pose_drives_face_and_body(companion, rig):
+    assert companion.load_model(rig) == "示例"
+    model = read_model(rig)
+
+    def render(pose):
+        image = QImage(320, 400, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            model.draw(painter, pose)
+        return image
+
+    rest = render(Pose())
+    assert rest.pixelColor(160, 300) == QColor("#6b97c8")
+    assert rest.pixelColor(0, 0).alpha() == 0
+    for pose in (Pose(blink=1), Pose(mouth=1), Pose(shy=1), Pose(gaze_x=-1), Pose(tilt=5)):
+        changed = render(pose)
+        assert changed != rest
+        assert changed.copy(0, 250, 320, 150) == rest.copy(0, 250, 320, 150)
+    assert render(Pose(lean=3)).copy(0, 250, 320, 150) != rest.copy(0, 250, 320, 150)
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("head", [10, 0, 200, 240]),
+        ("body", [200, 0, 700, 600]),
+        ("eyes", [1, 1]),
+        ("mouth", [100, 80]),
+        ("neck", [325, 460]),
+        ("eye_gap", False),
+        ("eye_color", "bad-color"),
+        ("head_scale", float("nan")),
+        ("atlas", "../sprites.png"),
+    ],
+)
+def test_invalid_rig_rejected_before_model_switch(rig, companion, key, bad):
+    data = json.loads(rig.read_text(encoding="utf-8"))
+    data[key] = bad
+    rig.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        companion.load_model(rig)
+    assert companion.model_name == "小岚"

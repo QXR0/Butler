@@ -1,6 +1,6 @@
 # Butler V0.4 · 本机桌宠与角色包
 
-当前内置的是原创测试角色**小岚**，戴星标帽、系橙色围巾。后藤一里的视觉形象需要用户提供可用的角色图层。第二版的 A40 权重负责声音，不能从中还原形象。更换桌宠不会修改 Gemini 发音人、RVC 服务或音色参数。
+本机已根据用户提供的后藤一里原图接入双部件角色包，使用独立的头部与身体图像，程序绘制动态五官。原图、图集和本机专用清单均不入库。仓库内置的是原创角色**小岚**，戴星标帽、系橙色围巾。第二版的 A40 权重负责声音。更换桌宠不会修改 Gemini 发音人、RVC 服务或音色参数。
 
 ## 桌宠操作
 
@@ -20,7 +20,37 @@
 .\.venv\Scripts\python.exe -X utf8 -m butler.pet_model ".local\characters\example\model.json"
 ```
 
-## 清单与制图
+## 双部件图集与动态五官
+
+本机第二版使用 `models\hitori\model.json` 和同目录的 `parts.png`。可用相同的载入菜单重新选择清单。从其他电脑克隆代码时需另行提供有权使用的本机角色包。建议全身角色使用 160% 缩放。
+
+`butler-rig-1` 支持在同一张透明 PNG 上分开放置无五官的头部与带颈部的身体。头部围绕下巴和颈部相接处转动。身体以脚底为支点轻微摆动、呼吸并向指引方向倾斜。双部件包不能单独控制手指、手臂或发丝。口型由实时开度连续绘制，眼睛、眉毛、脸颊随眨眼、表情、倾听和目标方向变化。
+
+下面的清单对应合成测试图集，画布大小为 450 × 480。矩形使用 `[左, 上, 宽, 高]`，锚点使用 `[横坐标, 纵坐标]`。全部坐标均是从**整张图集左上角**开始计算的原始像素。
+
+```json
+{
+  "format": "butler-rig-1",
+  "name": "示例",
+  "atlas": "sprites.png",
+  "head": [0, 0, 200, 240],
+  "body": [200, 0, 250, 460],
+  "chin": [100, 210],
+  "neck": [325, 24],
+  "head_scale": 1,
+  "eyes": [100, 112],
+  "eye_gap": 68,
+  "eye_width": 36,
+  "nose": [100, 146],
+  "mouth": [100, 168],
+  "eye_color": "#2fc1ff"
+}
+```
+
+- `head` 和 `body` 必须互不重叠。用 `chin` 标出下巴稍上方的位置，`neck` 标出颈部中心靠上位置。渲染时两点重合。`head_scale` 是头部相对身体的比例，范围 0.05 到 5。头部与身体以相同分辨率制作时可从 1 开始调整。
+- `eyes` 是双眼的中点，`eye_gap` 是两眼中心间距，`eye_width` 是单眼宽度并决定其他五官大小。请在刘海下方留出眉眼区域。按从上到下顺序设置 `eyes`、`nose`、`mouth` 和 `chin`。建议 `eye_color` 使用十六进制 RGB 色值。
+
+## 独立 PNG 图层
 
 以下是最小的 `model.json` 示例。图层名由清单映射，文件名可更换。
 
@@ -50,7 +80,11 @@
 | `happy`、`shy`、`nervous`、`surprised` | 可选，叠在口眼之上的表情。适合画红晕、眉毛、汗滴等，注意避免遮挡嘴部 |
 | `listening`、`thinking`、`left`、`right` | 可选，倾听、思考和指引手势。左右以屏幕方向为准，指引优先 |
 
-各层从表格上到下合成。没有提供可选层时保留其余动画。内置角色的眼睛、嘴部和手臂使用代码连续绘制，外部角色使用上述 PNG 分层切换。当前不直接加载 Live2D、VRM、脚本或压缩包。
+各层从表格上到下合成。没有提供可选层时保留其余动画。内置角色的眼睛、嘴部和手臂使用代码连续绘制，`butler-png-1` 包使用上述 PNG 分层切换。
+
+## 文件限制与隐私
+
+当前不直接加载 Live2D、VRM、脚本或压缩包。
 
 - 清单限 16 KiB，角色名 1 至 32 个可打印字符。图层路径只能是同目录内的文件名，禁止目录跳转、符号链接、网络 URL 和嵌入代码。请使用可信的本机文件。
 - 单张 PNG 最大 8 MiB，长边不超过 2048 像素。图层尺寸必须相同，总像素数不超过 16,777,216。每层至少有一个可见像素和一个非完全不透明的像素。
@@ -60,7 +94,7 @@
 
 透明窗口依照 [Qt QWidget 的 Windows 透明窗口要求](https://doc.qt.io/qt-6/qwidget.html#creating-translucent-windows)使用无边框窗口和透明背景。[Qt 窗口标志](https://doc.qt.io/qt-6/qt.html#WindowType-enum)控制焦点与穿透。[Qt 高 DPI 说明](https://doc.qt.io/qt-6/highdpi.html#device-independent-screen-geometry)解释了不同显示器原点与像素比例的关系。在 Windows 上还请求 [WDA_EXCLUDEFROMCAPTURE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) 排除桌宠。该标志受系统与捕获方式影响，窗口授权仍由 Butler 独立校验。
 
-对照了 [Jin-yah/pngtuber（MIT）](https://github.com/Jin-yah/pngtuber) 的身体、眨眼、嘴部与表情分层方式，以及 [Live2D 的原生示例](https://github.com/Live2D/CubismNativeSamples) 对额外 Cubism Core 库的要求。当前实现复用 PySide6 与 Qt SVG，未引入额外渲染 SDK、外部项目代码或第三方角色资产。
+对照了 [Jin-yah/pngtuber（MIT）](https://github.com/Jin-yah/pngtuber) 的身体、眨眼、嘴部与表情分层方式，以及 [Live2D 的原生示例](https://github.com/Live2D/CubismNativeSamples) 对额外 Cubism Core 库的要求。当前实现复用 PySide6 与 Qt SVG，未引入额外渲染 SDK 或外部项目代码。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/test_pet.py
