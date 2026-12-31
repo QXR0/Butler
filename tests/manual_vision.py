@@ -34,7 +34,16 @@ def _show():
     button.setStyleSheet("background: #1460d8; color: white; border: none")
     widget.move(QCursor.pos() - widget.rect().center())
     widget.show()
-    QTimer.singleShot(350, lambda: print(int(widget.winId()), flush=True))
+    QTimer.singleShot(
+        350,
+        lambda: print(
+            int(widget.winId()),
+            widget.width(),
+            widget.height(),
+            widget.devicePixelRatioF(),
+            flush=True,
+        ),
+    )
     QTimer.singleShot(25000, app.quit)
     app.exec()
 
@@ -53,7 +62,9 @@ async def test_localize_and_capture():
         stdout=asyncio.subprocess.PIPE,
     )
     try:
-        hwnd = int(await asyncio.wait_for(child.stdout.readline(), 8))
+        raw = await asyncio.wait_for(child.stdout.readline(), 8)
+        handle, width, height, scale = raw.split()
+        hwnd = int(handle)
         pid, tid, born, exe = windows._identity(hwnd)
         assert pid == child.pid
         target = windows.Window(hwnd, pid, exe, TITLE, tid, born)
@@ -66,6 +77,20 @@ async def test_localize_and_capture():
         x1, y1, x2, y2 = control["bounds"]
         delta = max(abs(x1 + x2 - x - right), abs(y1 + y2 - y - bottom)) / 2
         print("UIA center error (px)", delta, "timings (ms)", times)
+        print(
+            "Qt size and DPR",
+            int(width),
+            int(height),
+            float(scale),
+            "DWM size",
+            right - x,
+            bottom - y,
+            "UIA relative rect",
+            x1 - x,
+            y1 - y,
+            x2 - x,
+            y2 - y,
+        )
         assert delta <= 2
         for tool in ("zoom_pointer", "look_at_screen"):
             result = await observe(target, tool)

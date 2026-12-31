@@ -25,6 +25,8 @@ type Bounds = tuple[int, int, int, int]
 # that another component changing ctypes signatures cannot truncate a handle.
 if os.name == "nt":
     _user = c.WinDLL("user32")
+    _user.SetThreadDpiAwarenessContext.argtypes = (w.HANDLE,)
+    _user.SetThreadDpiAwarenessContext.restype = w.HANDLE
     _kernel = c.WinDLL("kernel32")
     _dwm = c.WinDLL("dwmapi")
     _enum = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -59,6 +61,13 @@ def _unlocked() -> bool:
         and _user.GetUserObjectInformationW(desktop, 6, byref(active), sizeof(active), None)
         and active.value
     )
+
+
+def prepare_reader() -> None:
+    """One-shot child thread only. Keep the GUI process's DPI context untouched."""
+    # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    if not _user.SetThreadDpiAwarenessContext(-4):
+        raise OSError("DPI awareness unavailable")
 
 
 def _identity(hwnd: int):

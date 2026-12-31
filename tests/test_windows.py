@@ -134,6 +134,15 @@ def test_frame_bounds_are_physical_and_rechecked(control, monkeypatch):
     assert win.pointer_position(WINDOW) is None
 
 
+def test_worker_requires_per_monitor_awareness(monkeypatch):
+    switch = Mock(side_effect=[1, None])
+    monkeypatch.setattr(win, "_user", NS(SetThreadDpiAwarenessContext=switch), raising=False)
+    win.prepare_reader()
+    switch.assert_called_once_with(-4)
+    with pytest.raises(OSError):
+        win.prepare_reader()
+
+
 def test_locate_control_uses_exact_visible_uia_name_and_physical_rect(control):
     control.root.FindAll = Mock(return_value=array(control.child))
     assert win.read(WINDOW, "locate_control", "播放") == {
