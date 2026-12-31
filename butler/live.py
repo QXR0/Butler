@@ -198,6 +198,14 @@ class _Gemini(GeminiLiveLLMService):
             # Deliver through Pipecat's SDK adapter once. Keep shared text out
             # of both audio branches and reject results from expired calls.
             if direction == FrameDirection.DOWNSTREAM and self.call.screen.filter_result(frame):
+                try:
+                    if await self.call.screen.send_image(frame):
+                        self._completed_tool_calls.add(frame.tool_call_id)
+                        return
+                except Exception as error:
+                    # An ambiguous send must not be replayed on a new connection.
+                    await self._handle_send_error(error)
+                    return
                 await self._handle_function_call_result(frame)
             return
         if isinstance(frame, InputAudioRawFrame):

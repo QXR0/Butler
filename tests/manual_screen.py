@@ -5,7 +5,6 @@ suite does not collect this module or start native desktop capture.
 """
 
 import asyncio
-import base64
 import io
 import json
 import os
@@ -17,7 +16,7 @@ from PIL import Image
 
 from butler import windows
 from tests.test_runtime import app as app
-from tests.test_screen import authorize
+from tests.test_screen import attached_image, authorize
 
 TITLE = "Butler · Synthetic card"
 
@@ -111,11 +110,11 @@ async def test_overlapping_windows_and_protected_input(app, monkeypatch):
                 app.wire.tool("look_at_screen", f"image-{index}")
                 msg = await asyncio.wait_for(app.wire.sent.get(), 7)
                 elapsed = time.monotonic() - start
-                data = msg["realtime_input"]["video"]["data"]
-                with Image.open(io.BytesIO(base64.urlsafe_b64decode(data))) as image:
+                data = attached_image(msg, f"image-{index}")
+                with Image.open(io.BytesIO(data)) as image:
                     color = image.getpixel((image.width // 2, image.height // 2))
                     assert color[index * 2] > 170 and color[1] < 60
-                assert (await app.wire.result(f"image-{index}"))["status"] == "transport_sent"
+                assert app.wire.sent.empty()
                 assert audio_count > before
                 print(f"Card {index + 1}: {elapsed:.3f} s to simulated WebSocket")
                 await asyncio.sleep(1.05)

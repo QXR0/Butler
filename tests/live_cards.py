@@ -4,7 +4,9 @@ import asyncio
 import os
 import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 from butler import windows
 from butler.settings import ROOT
@@ -13,7 +15,7 @@ TITLE = "Butler · 测试窗口"
 
 
 def _show(kind, digits):
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QObject, Qt, QTimer, Signal
     from PySide6.QtGui import QCursor, QFont, QPainter, QPen, QPixmap, QTextCursor
     from PySide6.QtWidgets import (
         QApplication,
@@ -48,18 +50,34 @@ def _show(kind, digits):
         edit.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         layout.addWidget(edit)
     elif kind == "image":
-        pixmap = QPixmap(440, 192)
-        pixmap.fill(Qt.GlobalColor.white)
-        with QPainter(pixmap) as painter:
-            painter.setPen(QPen(Qt.GlobalColor.blue, 5))
-            painter.drawRect(pixmap.rect().adjusted(12, 12, -12, -12))
-            painter.setFont(QFont("Consolas", 76, QFont.Weight.Bold))
-            painter.setPen(Qt.GlobalColor.black)
-            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, digits)
         picture = QLabel()
         picture.setAccessibleName("蓝框数字卡")
-        picture.setPixmap(pixmap)
         layout.addWidget(picture)
+
+        class Updates(QObject):
+            change = Signal(str)
+
+            def listen(self):
+                for line in sys.stdin:
+                    self.change.emit(line.strip())
+
+            def draw(self, number):
+                pixmap = QPixmap(440, 192)
+                pixmap.fill(Qt.GlobalColor.white)
+                with QPainter(pixmap) as painter:
+                    painter.setPen(QPen(Qt.GlobalColor.blue, 5))
+                    painter.drawRect(pixmap.rect().adjusted(12, 12, -12, -12))
+                    painter.setFont(QFont("Consolas", 76, QFont.Weight.Bold))
+                    painter.setPen(Qt.GlobalColor.black)
+                    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, number)
+                picture.setPixmap(pixmap)
+                if widget.isVisible():
+                    QTimer.singleShot(100, lambda: print("changed", flush=True))
+
+        updates = Updates()
+        updates.draw(digits)
+        updates.change.connect(updates.draw, Qt.ConnectionType.QueuedConnection)
+        threading.Thread(target=updates.listen, daemon=True).start()
     else:
         raise ValueError("Unexpected synthetic window type")
     widget.show()
@@ -73,6 +91,20 @@ def _show(kind, digits):
     QTimer.singleShot(350, lambda: print(int(widget.winId()), flush=True))
     QTimer.singleShot(60000, app.quit)
     app.exec()
+
+
+@dataclass
+class Card:
+    window: windows.Window
+    child: asyncio.subprocess.Process
+
+    async def change(self, digits):
+        assert len(digits) == 4 and digits.isdecimal()
+        self.child.stdin.write((digits + "\n").encode("ascii"))
+        await self.child.stdin.drain()
+        reply = await asyncio.wait_for(self.child.stdout.readline(), 3)
+        if reply.strip() != b"changed" or not windows.valid(self.window):
+            raise RuntimeError("Cannot verify card refresh")
 
 
 @asynccontextmanager
@@ -92,6 +124,7 @@ async def card(kind: str, digits: str):
         env=env,
         cwd=ROOT,
         creationflags=subprocess.CREATE_NO_WINDOW,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
     try:
@@ -100,7 +133,7 @@ async def card(kind: str, digits: str):
         if not identity or identity[0] != child.pid:
             raise RuntimeError("Cannot confirm the synthetic window owner")
         pid, tid, created, exe = identity
-        yield windows.Window(hwnd, pid, exe, TITLE, tid, created)
+        yield Card(windows.Window(hwnd, pid, exe, TITLE, tid, created), child)
     finally:
         if child.returncode is None:
             child.terminate()

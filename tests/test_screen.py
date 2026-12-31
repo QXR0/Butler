@@ -6,6 +6,7 @@ import io
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from google.genai.live import AsyncSession
 from PIL import Image
 
 from butler import screen, windows
@@ -148,19 +149,27 @@ async def test_context_no_caption_and_only_declared_zero_argument_tools(phone, t
     assert "private" not in logs and EDITOR.app not in logs
 
 
+def attached_image(frame, call_id):
+    (reply,) = frame["tool_response"]["functionResponses"]
+    assert reply["id"] == call_id and reply["name"] == "look_at_screen"
+    assert reply["response"] == {"status": "ok", "scope": "shared_window"}
+    (part,) = reply["parts"]
+    blob = part.get("inlineData") or part["inline_data"]
+    assert blob.get("mimeType", blob.get("mime_type")) == "image/jpeg"
+    return base64.urlsafe_b64decode(blob["data"])
+
+
 async def assert_card(wire, call_id, expected):
     frame = await asyncio.wait_for(wire.sent.get(), 2)
-    blob = frame["realtime_input"]["video"]
-    assert blob.get("mimeType", blob.get("mime_type")) == "image/jpeg"
-    raw = base64.urlsafe_b64decode(blob["data"])
+    raw = attached_image(frame, call_id)
     assert raw == expected
     with Image.open(io.BytesIO(raw)) as image:
         assert image.format == "JPEG" and image.size == (12, 9)
         image.verify()
-    assert await wire.result(call_id) == {"status": "transport_sent", "scope": "shared_window"}
+    assert wire.sent.empty()
 
 
-async def test_video_is_ordered_rate_limited_and_not_sent_to_rvc(phone, service):
+async def test_image_is_bound_to_call_rate_limited_and_not_sent_to_rvc(phone, service):
     await phone.runtime.voice("voice-1")
     await phone.expect("voice", "active")
     await authorize(phone)
@@ -178,6 +187,33 @@ async def test_video_is_ordered_rate_limited_and_not_sent_to_rvc(phone, service)
     phone.wire.output(b"v" * 960, turnComplete=True)
     await asyncio.wait_for(phone.audio.written.wait(), 2)
     assert service.pcm.startswith(b"v" * 960) and phone.audio.writes[0] == b"v" * 960
+
+
+async def test_cancel_during_image_send_never_replies_or_replays(phone, monkeypatch):
+    await authorize(phone)
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    send = AsyncSession.send_tool_response
+
+    async def stall(session, *, function_responses):
+        if function_responses.parts:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        await send(session, function_responses=function_responses)
+
+    monkeypatch.setattr(AsyncSession, "send_tool_response", stall)
+    phone.read.return_value = card("red")
+    phone.wire.tool("look_at_screen", "outgoing")
+    await asyncio.wait_for(started.wait(), 1)
+    phone.wire.cancel_tools("outgoing")
+    await asyncio.wait_for(cancelled.wait(), 1)
+    phone.wire.tool("look_at_screen", "outgoing")
+    phone.wire.tool("get_context", "next")
+    assert (await phone.wire.result("next"))["app"] == EDITOR.app
+    phone.read.assert_awaited_once()
+    assert phone.wire.sent.empty()
 
 
 async def block_read(phone):
@@ -282,10 +318,12 @@ async def test_timeout_and_failures_are_content_free_and_do_not_end_call(phone, 
     assert await phone.wire.result("e") == {"status": "unavailable"}
     phone.read.side_effect = None
     phone.read.return_value = card("blue")
-    from google.genai.live import AsyncSession
-
-    monkeypatch.setattr(AsyncSession, "send_realtime_input", AsyncMock(side_effect=OSError()))
+    send = AsyncMock(side_effect=OSError())
+    monkeypatch.setattr(AsyncSession, "send_tool_response", send)
     phone.wire.tool("look_at_screen", "failed")
-    assert await phone.wire.result("failed") == {"status": "transport_failed"}
+    await phone.expect("call", "reconnecting")
+    await phone.expect("call", "connected")
+    send.assert_awaited_once()
+    assert phone.wire.sent.empty()
     phone.wire.output(b"D" * 960, turnComplete=True)
     await asyncio.wait_for(phone.audio.written.wait(), 1)
