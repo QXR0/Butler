@@ -1,5 +1,6 @@
 """One on-demand Windows.Graphics.Capture snapshot of an already authorized HWND."""
 
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from io import BytesIO
 from time import monotonic, perf_counter, sleep
@@ -76,10 +77,8 @@ def capture_jpeg(hwnd: int, bounds: Bounds, pointer: Size | None = None) -> Wind
 
 
 def _snapshot(hwnd):
-    from winrt.windows.graphics.capture import Direct3D11CaptureFramePool, GraphicsCaptureSession
+    from winrt.windows.graphics.capture import GraphicsCaptureSession
     from winrt.windows.graphics.capture.interop import create_for_window
-    from winrt.windows.graphics.directx import DirectXPixelFormat
-    from winrt.windows.graphics.directx.direct3d11.interop import create_direct3d11_device
 
     if not GraphicsCaptureSession.is_supported():
         raise RuntimeError("window capture unavailable")
@@ -88,16 +87,42 @@ def _snapshot(hwnd):
     # Limit the raw BGRA buffer to 64 MiB before allocating any frame pool.
     if min(size.width, size.height) <= 0 or size.width * size.height > 16 * 1024 * 1024:
         raise ValueError("unsupported window size")
-    format_ = DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED
-    with (
-        create_direct3d11_device() as device,
-        Direct3D11CaptureFramePool.create_free_threaded(device, format_, 1, size) as pool,
-        pool.create_capture_session(item) as session,
-    ):
+    with _resources(item, size) as (pool, session):
         # Keep WGC's default exclusion of secondary windows and the system border.
         session.is_cursor_capture_enabled = False
         session.start_capture()
         return _first_frame(pool, size, monotonic() + 2.0)
+
+
+@contextmanager
+def _resources(item, size):
+    from winrt.windows.graphics.capture import Direct3D11CaptureFramePool
+    from winrt.windows.graphics.directx import DirectXPixelFormat
+    from winrt.windows.graphics.directx.direct3d11.interop import (
+        D3dDriverType,
+        create_direct3d11_device,
+    )
+
+    # One-shot WARP setup is faster on the target laptop. Only retry resource
+    # creation, never permission failures or anything after capture starts.
+    format_ = DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED
+    for driver in (D3dDriverType.WARP, D3dDriverType.HARDWARE):
+        with ExitStack() as stack:
+            try:
+                device = stack.enter_context(create_direct3d11_device(driver_type=driver))
+                pool = stack.enter_context(
+                    Direct3D11CaptureFramePool.create_free_threaded(device, format_, 1, size)
+                )
+                session = stack.enter_context(pool.create_capture_session(item))
+            except PermissionError:
+                raise
+            except OSError as error:
+                denied = getattr(error, "winerror", None) in (5, -2147024891, 0x80070005)
+                if denied or driver == D3dDriverType.HARDWARE:
+                    raise
+                continue
+            yield pool, session
+            return
 
 
 def _first_frame(pool, size, deadline):
