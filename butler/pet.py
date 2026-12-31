@@ -278,6 +278,13 @@ class PetWindow(QWidget):
         if self._user:
             self._user.SetWindowDisplayAffinity(int(self.winId()), 0x11)
 
+    def hideEvent(self, event):
+        # A hidden companion may miss interruption and disconnect ticks.
+        self._pose = Pose(t=self._pose.t)
+        self._drag = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().hideEvent(event)
+
     def paintEvent(self, event):
         if self._covered:
             return

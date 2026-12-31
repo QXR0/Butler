@@ -1,0 +1,271 @@
+"""Offscreen only. No microphone, network, desktop capture or real settings."""
+
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMenu
+
+from butler import pet
+from butler.pet_art import Pose
+from butler.pet_model import read_model
+
+
+@pytest.fixture(scope="module")
+def app():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return QSettings(str(tmp_path / "test.ini"), QSettings.Format.IniFormat)
+
+
+@pytest.fixture
+def companion(app, settings):
+    window = pet.PetWindow(settings)
+    window.show()
+    app.processEvents()
+    yield window
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+
+
+def _layer(path, color, y, width=100):
+    image = QImage(width, 100, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.fillRect(10, y, 80, 12, QColor(color))
+    assert image.save(str(path))
+
+
+@pytest.fixture
+def bundle(tmp_path):
+    layers = {}
+    for key, color, y in [
+        ("base", "white", 10),
+        ("eyes", "blue", 30),
+        ("blink", "red", 30),
+        ("closed", "green", 50),
+        ("half", "cyan", 50),
+        ("open", "magenta", 50),
+        ("happy", "orange", 70),
+    ]:
+        layers[key] = f"{key}.png"
+        _layer(tmp_path / layers[key], color, y)
+    path = tmp_path / "model.json"
+    path.write_text(
+        json.dumps({"format": "butler-png-1", "name": "图层测试", "layers": layers}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_visible_translucent_no_focus_and_drag_restore(app, companion, settings):
+    window = companion
+    assert window.topmost and not window.passthrough
+    assert window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert window.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert window.windowFlags() & Qt.WindowType.FramelessWindowHint
+    image = window.grab().toImage()
+    assert image.pixelColor(0, 0).alpha() == 0
+    assert image.pixelColor(image.rect().center()).alpha() == 255
+    start = window.pos()
+    center = window.rect().center()
+    QTest.mousePress(window, Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseMove(window, center - QPoint(45, 90))
+    QTest.mouseRelease(window, Qt.MouseButton.LeftButton, pos=center)
+    assert window.pos() == start - QPoint(45, 90)
+    window.set_scale(0.9)
+    window.set_topmost(False)
+    changes = []
+    window.passthrough_changed.connect(changes.append)
+    window.set_passthrough(True)
+    assert window.passthrough and window.isVisible() and changes == [True]
+    window.hide()
+    other = pet.PetWindow(settings)
+    try:
+        assert not other.topmost and other.passthrough
+        assert other.pos() == window.pos()
+        assert other.size() == window.size()
+        other.set_passthrough(False)
+        other.show()
+        assert other.isVisible() and not other.passthrough
+        other.set_scale(100)
+        assert other.scale == 1.8
+        other.set_scale(0.01)
+        assert other.scale == 0.6
+    finally:
+        other.close()
+    window.set_passthrough(False)
+    assert not window.isVisible() and changes == [True, False]
+
+
+def test_offscreen_repair_and_mixed_dpi(app, settings):
+    settings.setValue("position", QPoint(-99999, 50000))
+    window = pet.PetWindow(settings)
+    try:
+        assert window.screen().availableGeometry().contains(window.geometry())
+    finally:
+        window.close()
+    display = SimpleNamespace(
+        geometry=lambda: QRect(-1920, 200, 1280, 720), devicePixelRatio=lambda: 1.5
+    )
+    assert pet._physical(display, QPoint(-1620, 400)) == QPoint(-1470, 500)
+
+
+def test_gaze_and_avoidance_never_overwrite_position(companion, settings, monkeypatch):
+    clock = companion._last
+    monkeypatch.setattr(pet, "monotonic", lambda: clock)
+    origin = companion.pos()
+    saved = settings.value("position")
+    target = pet._physical(companion.screen(), companion.geometry().center())
+    clock += 0.25
+    companion.set_pose("speaking", 1, "happy", target.toTuple())
+    assert companion.pos() != origin
+    assert companion._pose.gaze_x > 0 and companion._pose.gesture > 0
+    assert companion._pose.mouth == 1
+    clock += 0.033
+    companion.set_pose("listening", 0, "neutral", None)
+    assert companion._pose.mouth == 0
+    assert companion.pos() == origin
+    assert settings.value("position") == saved
+    clock += 0.4
+    companion.set_pose("listening", 0, "neutral", None)
+    assert companion._pose.listen > 0.9 and abs(companion._pose.gesture) < 0.1
+
+
+def test_distinct_expressions_blink_and_fullscreen_pause(companion, monkeypatch):
+    clock = companion._last
+    monkeypatch.setattr(pet, "monotonic", lambda: clock)
+    initial = companion.grab().toImage()
+    clock += 0.3
+    for expression in ("happy", "shy", "nervous", "surprised"):
+        companion.set_pose("speaking", 0.75, expression, (-1000, -1000))
+        assert getattr(companion._pose, expression) > 0.9
+        assert companion.grab().toImage() != initial
+        clock += 0.25
+    clock = companion._blink + 0.08
+    companion.set_pose("thinking", 0, "neutral", None)
+    assert companion._pose.blink > 0.9
+    assert companion.grab().toImage() != initial
+    monkeypatch.setattr(companion, "_user", object())
+    monkeypatch.setattr(pet, "_fullscreen", lambda *_: True)
+    clock += 1
+    companion.set_pose("idle", 0, "neutral", None)
+    assert companion.grab().toImage().pixelColor(companion.rect().center()).alpha() == 0
+    monkeypatch.setattr(pet, "_fullscreen", lambda *_: False)
+    clock += 1
+    companion.set_pose("idle", 0, "neutral", None)
+    assert companion.grab().toImage().pixelColor(companion.rect().center()).alpha() == 255
+
+
+def test_local_layers_blink_expression_and_three_mouth_shapes(bundle):
+    model = read_model(bundle.parent)
+    for level, expected in [(0, "green"), (0.3, "cyan"), (0.85, "magenta")]:
+        image = QImage(320, 400, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            model.draw(painter, Pose(blink=level, mouth=level, expression="happy"))
+        assert image.pixelColor(160, 155) == QColor("blue" if level <= 0.5 else "red")
+        assert image.pixelColor(160, 215) == QColor(expected)
+        assert image.pixelColor(160, 275) == QColor("orange")
+
+
+def test_model_switch_is_atomic_and_falls_back_on_restart(app, companion, settings, bundle):
+    names = []
+    companion.model_changed.connect(names.append)
+    assert companion.load_model(bundle) == "图层测试"
+    assert names == ["图层测试"]
+    assert companion.grab().toImage().pixelColor(112, 150).name() == QColor("green").name()
+    bundle.unlink()
+    with pytest.raises(ValueError):
+        companion.load_model(bundle)
+    assert companion.model_name == "图层测试"
+    other = pet.PetWindow(settings)
+    try:
+        errors = []
+        other.error.connect(errors.append)
+        app.processEvents()
+        assert other.model_name == "小岚" and errors
+    finally:
+        other.close()
+    companion.reset_model()
+    assert names == ["图层测试", "小岚"]
+    assert not settings.contains("model")
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["../secret.png", "D:/secret.png", r"\\server\asset.png", "secret.png:ads.png", "x.py", 1],
+)
+def test_reject_external_and_non_png_references(bundle, filename):
+    data = json.loads(bundle.read_text(encoding="utf-8"))
+    data["layers"]["base"] = filename
+    bundle.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="同目录"):
+        read_model(bundle)
+
+
+@pytest.mark.parametrize("fault", ["mismatch", "empty", "corrupt", "oversized", "invalid_json"])
+def test_corrupt_bundles_fail_locally(bundle, fault):
+    layer = bundle.parent / "open.png"
+    if fault == "mismatch":
+        _layer(layer, "blue", 50, width=110)
+    elif fault == "empty":
+        _layer(layer, "transparent", 50)
+    elif fault == "corrupt":
+        layer.write_bytes(b"not an image")
+    elif fault == "oversized":
+        _layer(layer, "green", 50, width=2049)
+    else:
+        bundle.write_bytes(b"not a manifest")
+    with pytest.raises(ValueError):
+        read_model(bundle)
+
+
+def test_paint_fault_hides_only_character(companion, monkeypatch):
+    def broken(*args):
+        raise RuntimeError
+
+    monkeypatch.setattr(pet, "draw_companion", broken)
+    errors = []
+    companion.error.connect(errors.append)
+    hidden = []
+    companion.hide_requested.connect(lambda: hidden.append(True))
+    companion.repaint()
+    assert hidden and errors and not companion.isVisible()
+
+
+def test_context_menu_hide_resets_stale_mouth_and_emits_visibility(app, companion):
+    companion.set_pose("speaking", 1, "surprised", None)
+    hidden = []
+    companion.hide_requested.connect(lambda: hidden.append(True))
+    point = companion.rect().center()
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, companion.mapToGlobal(point))
+    app.sendEvent(companion, event)
+    menu = companion.findChild(QMenu)
+    assert menu and menu.isVisible()
+    hide = next(action for action in menu.actions() if action.text() == "隐藏桌宠")
+    hide.trigger()
+    menu.close()
+    assert hidden == [True] and not companion.isVisible()
+    companion.show()
+    assert companion._pose.mouth == 0 and companion._pose.expression == "neutral"
+
+
+def test_picker_failure_and_reload_keep_current_voice_independent(app, companion, bundle):
+    errors = []
+    companion.error.connect(errors.append)
+    companion._selected(str(bundle))
+    assert companion.model_name == "图层测试"
+    companion._selected(str(bundle.parent / "absent.json"))
+    assert errors and companion.model_name == "图层测试"
+    companion.set_pose("speaking", 0.5, "happy", None)
+    assert companion._pose.mouth == 0.5
