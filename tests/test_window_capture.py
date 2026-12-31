@@ -3,7 +3,7 @@
 import sys
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 from PIL import Image
@@ -50,13 +50,20 @@ def wgc(monkeypatch):
     )
     module("windows.graphics.capture.interop", create_for_window=select)
     module("windows.graphics.directx", DirectXPixelFormat=Mock())
-    module("windows.graphics.directx.direct3d11.interop", create_direct3d11_device=lambda: device)
+    create = Mock(return_value=device)
+    module(
+        "windows.graphics.directx.direct3d11.interop",
+        create_direct3d11_device=create,
+        D3dDriverType=SimpleNamespace(WARP=5, HARDWARE=1),
+    )
     module(
         "windows.graphics.imaging",
         SoftwareBitmap=SimpleNamespace(create_copy_from_surface_async=lambda surface: copy),
     )
     yield SimpleNamespace(
         target=target,
+        create=create,
+        device=device,
         select=select,
         session=session,
         pool=pool,
@@ -74,10 +81,55 @@ def test_captures_only_requested_window_and_encodes_bgra(wgc):
         assert image.format == "JPEG" and image.size == (32, 16)
         assert image.getpixel((8, 4)) == pytest.approx((230, 20, 10), abs=3)
     wgc.select.assert_called_once_with(123)
+    wgc.create.assert_called_once_with(driver_type=5)
     wgc.pool.create_capture_session.assert_called_once_with(wgc.target)
     assert not wgc.session.is_cursor_capture_enabled
     wgc.session.start_capture.assert_called_once()
     wgc.copy.close.assert_called_once()
+
+
+def test_hardware_fallback_reuses_one_authorized_item(wgc):
+    wgc.create.side_effect = [OSError("WARP unavailable"), wgc.device]
+    assert capture.capture_jpeg(123, FRAME).bounds == FRAME
+    assert wgc.create.call_args_list == [call(driver_type=5), call(driver_type=1)]
+    wgc.select.assert_called_once_with(123)
+    wgc.pool.create_capture_session.assert_called_once_with(wgc.target)
+    wgc.session.start_capture.assert_called_once()
+
+
+def test_never_retries_authorization_failure_or_captures_twice(wgc):
+    wgc.create.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        capture.capture_jpeg(123, FRAME)
+    wgc.create.assert_called_once_with(driver_type=5)
+    wgc.session.start_capture.assert_not_called()
+
+
+def test_winrt_access_denied_hresult_stops_at_first_driver(wgc):
+    denied = OSError()
+    denied.winerror = -2147024891
+    wgc.pool.create_capture_session.side_effect = denied
+    with pytest.raises(OSError):
+        capture.capture_jpeg(123, FRAME)
+    wgc.create.assert_called_once_with(driver_type=5)
+    wgc.session.start_capture.assert_not_called()
+
+
+def test_failure_after_start_does_not_reopen_capture(wgc):
+    wgc.pool.try_get_next_frame.side_effect = OSError
+    with pytest.raises(OSError):
+        capture.capture_jpeg(123, FRAME)
+    wgc.create.assert_called_once_with(driver_type=5)
+    wgc.session.start_capture.assert_called_once()
+
+
+def test_no_device_aborts_before_capture(wgc):
+    wgc.create.side_effect = OSError
+    with pytest.raises(OSError):
+        capture.capture_jpeg(123, FRAME)
+    assert wgc.create.call_count == 2
+    wgc.select.assert_called_once_with(123)
+    wgc.session.start_capture.assert_not_called()
 
 
 def test_invalid_handle_or_rejected_window_never_falls_back(wgc):
