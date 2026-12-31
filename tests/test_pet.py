@@ -199,6 +199,7 @@ def test_model_switch_is_atomic_and_falls_back_on_restart(app, companion, settin
     companion.reset_model()
     assert names == ["图层测试", "小岚"]
     assert not settings.contains("model")
+    assert settings.value("builtin", type=bool)
 
 
 @pytest.mark.parametrize(
@@ -260,7 +261,7 @@ def test_context_menu_hide_resets_stale_mouth_and_emits_visibility(app, companio
     assert companion._pose.mouth == 0 and companion._pose.expression == "neutral"
 
 
-def test_picker_failure_and_reload_keep_current_voice_independent(app, companion, bundle):
+def test_picker_failure_keeps_previous_pose_available(companion, bundle):
     errors = []
     companion.error.connect(errors.append)
     companion._selected(str(bundle))
@@ -273,6 +274,8 @@ def test_picker_failure_and_reload_keep_current_voice_independent(app, companion
 
 @pytest.fixture
 def rig(tmp_path):
+    tmp_path = tmp_path / "rig"
+    tmp_path.mkdir()
     # A geometric test figure deliberately independent of any user artwork.
     image = QImage(450, 480, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
@@ -344,3 +347,33 @@ def test_invalid_rig_rejected_before_model_switch(rig, companion, key, bad):
     with pytest.raises(ValueError):
         companion.load_model(rig)
     assert companion.model_name == "小岚"
+
+
+@pytest.mark.parametrize("kind", ["builtin", "layers", "rig"])
+def test_resting_body_retains_blink_gaze_expression_and_mouth(
+    kind, companion, settings, bundle, rig, monkeypatch
+):
+    companion.reset_model()
+    assert settings.value("builtin", type=bool)
+    if kind != "builtin":
+        companion.load_model(bundle if kind == "layers" else rig)
+        assert not settings.contains("builtin")
+    clock = companion._last
+    monkeypatch.setattr(pet, "monotonic", lambda: clock)
+    companion.set_motion(False)
+    companion.hide()
+    companion.show()
+    first = companion.grab().toImage()
+    clock = companion._blink + 0.08
+    companion.set_pose("speaking", 0.95, "happy", (-5000, 0))
+    pose = companion._pose
+    assert pose.mouth == 0.95 and pose.blink > 0.9 and pose.gaze_x < -0.7 and pose.happy > 0.9
+    assert pose.tilt == pose.lean == pose.lift == pose.gesture == 0
+    second = companion.grab().toImage()
+    assert first != second
+    if kind != "layers":
+        assert first.copy(0, 190, 224, 90) == second.copy(0, 190, 224, 90)
+    companion.set_motion(True)
+    clock += 0.25
+    companion.set_pose("thinking", 0, "neutral", None)
+    assert pose.think > 0.9 and pose.tilt != 0
