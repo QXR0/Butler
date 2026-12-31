@@ -36,7 +36,6 @@
 
 第一轮联动使用全身版，原声后切至 A40。两路共 14 个场景全部通过，含闲聊、圈出导出按钮、同窗两张卡、图片箭头、读图打断和普通打断。四次打断均无迟到的有效语音或口型。图片箭头中心相对数字卡中心偏差 56 和 55 px，控件圈选偏差均为 1 px。Qt 运行 159.87 秒，更新间隔中位 32.66 ms、P95 37.44 ms，最长 116.42 ms。此轮使用优化前的截图库。
 
-
 第二轮使用 Q 版手办和 WARP，先 A40 后原声。共 14 次请求，12 次按预期完成，2 次局部放大未发图。下表为软件播放端的单次计时，单位为毫秒。换图两次均在同一窗口内完成。
 
 | 项目 | 原声 | A40 |
@@ -72,6 +71,8 @@
 ## 复验与回滚
 
 代码基线为 `8d2af98`，含手办性能优化 `828cfa7`。默认离线测试 256 项通过，Ruff 静态和格式检查通过。uv 离线锁文件检查通过，91 个已安装包兼容。后续浏览器手测曾两次返回 `no_text`，诊断显示后台 Chrome 没有暴露文档控件。仅在独立测试配置中禁用后台降级并让验证过归属的测试窗置顶，最终 Chrome 通过。选区测试在未获前台时要求先证明拒读，再报告跳过。第二版启动器自检确认待机状态下 A40 激活、Leda 生效，默认入口枚举出 26 个输入和 24 个输出条目，普通 18888 服务未运行。
+
+最后用 `Butler-Second.cmd` 正常启动并保留运行。按启动进程核验，第二版主窗口（1198 × 860）和桌宠（308 × 385）均可见。辅助功能树确认手办已选、变声已开启、处于待机并显示“开始通话”和“接通后可共享”。18889 服务运行且已有连接。此次打开未发起通话或屏幕共享。
 
 以下命令在仓库根目录按需单独运行。离线测试不调用 Gemini，也不打开音频流。
 
@@ -109,4 +110,3 @@
 - 对照 [Microsoft WARP](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/directx-warp)、[Win32CaptureSample](https://github.com/robmikh/Win32CaptureSample) 和 [Windows UIA 缩放](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-screenscaling) 复核同窗设备选择和物理坐标。
 - [Qt 高 DPI](https://doc.qt.io/qt-6/highdpi.html)、[QImageReader](https://doc.qt.io/qt-6/qimagereader.html) 及 [SetWinEventHook](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook) 用于跨屏映射、受限图层解码和短期布局监测。
 - 核对 [Pipecat v1.19 输出路径](https://github.com/pipecat-ai/pipecat/blob/v1.19.0/src/pipecat/transports/local/audio.py)、[PortAudio 输出延迟](https://portaudio.com/docs/v19-doxydocs/structPaStreamInfo.html) 和 [OBS 电平计实现](https://github.com/obsproject/obs-studio/blob/master/libobs/obs-audio-controls.c)。本次未引入新语音引擎或转写服务。
-
