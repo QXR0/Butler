@@ -35,6 +35,7 @@ notepad.exe .env
 | --- | --- |
 | `GOOGLE_API_KEY` | 必填。使用具备 Live 权限的 [Gemini API 密钥](https://aistudio.google.com/apikey)。 |
 | `GEMINI_LIVE_MODEL` | `models/gemini-live-1`，与锁定的 Pipecat 默认值一致。模型或账号不支持时显示错误。 |
+| `BUTLER_GEMINI_VOICE` | 可选的 Gemini 预设发音人，例如 `Aoede`。留空沿用 Pipecat 默认的 `Charon`。此项决定变声前的回复声音，RVC 音色仍在窗口内选择。 |
 | `VCCLIENT_URL` | `http://127.0.0.1:18888`，仅允许本机 HTTP 地址。 |
 
 非空环境变量优先于根目录 `.env`。刷新会重新读取文件。若修改文件后仍提示鉴权失败，请检查启动进程的同名环境变量。

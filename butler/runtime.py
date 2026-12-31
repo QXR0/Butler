@@ -102,6 +102,7 @@ class Runtime:
             self._call = LiveCall(
                 api_key=self._settings.api_key,
                 model=self._settings.model,
+                gemini_voice=self._settings.gemini_voice,
                 input_id=input_id,
                 output_id=output_id,
                 processor=playback,

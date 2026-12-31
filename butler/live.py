@@ -26,6 +26,7 @@ from pipecat.services.google.gemini_live.llm import (
     GeminiModalities,
 )
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from pipecat.utils.types import NOT_GIVEN
 from pipecat.workers.runner import WorkerRunner
 
 from .live_audio import DEVICE_ERROR, CaptureGate, Microphone, Speaker, list_devices
@@ -72,6 +73,7 @@ class _Gemini(GeminiLiveLLMService):
             inference_on_context_initialization=False,
             settings=self.Settings(
                 model=call.model,
+                voice=call.gemini_voice or NOT_GIVEN,
                 modalities=GeminiModalities.AUDIO,
                 language="zh-Hans",
                 system_instruction=(
@@ -204,8 +206,10 @@ class LiveCall:
         processor: FrameProcessor,
         on_connected: Callable[[], None],
         on_status: Callable[[str], None],
+        gemini_voice: str = "",
     ):
         self.api_key, self.model = api_key, model
+        self.gemini_voice = gemini_voice.strip()
         self.input_id, self.output_id = input_id, output_id
         self.processor = processor
         self.on_connected, self.on_status = on_connected, on_status

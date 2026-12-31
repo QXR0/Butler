@@ -14,6 +14,7 @@ class Settings:
     api_key: str = field(default="", repr=False)
     model: str = "models/gemini-live-1"
     voice_url: str = "http://127.0.0.1:18888"
+    gemini_voice: str = ""
 
     @classmethod
     def load(cls, path: Path = ROOT / ".env") -> "Settings":
@@ -29,4 +30,5 @@ class Settings:
             read("GOOGLE_API_KEY"),
             read("GEMINI_LIVE_MODEL", cls.model),
             read("VCCLIENT_URL", cls.voice_url),
+            read("BUTLER_GEMINI_VOICE"),
         )
