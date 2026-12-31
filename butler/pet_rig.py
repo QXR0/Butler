@@ -165,7 +165,8 @@ class Rig:
             self._paint(stage, pose)
         painter.drawImage(CANVAS, self._surface)
 
-    def _paint(self, p, pose):
+    def _paint(self, p, face):
+        pose = face if face.motion else Pose()
         upper = (self.chin.y() - self.head.top()) * self.head_scale
         height = upper + self.body.bottom() - self.neck.y()
         factor = min(
@@ -198,7 +199,7 @@ class Rig:
             ),
         )
         p.drawImage(self.head, self.atlas, self.head)
-        self._face(p, pose)
+        self._face(p, face)
         p.restore()
 
 

@@ -30,6 +30,11 @@ class Pose:
     nervous: float = 0
     surprised: float = 0
     expression: str = "neutral"
+    motion: bool = True
+
+    def rest(self):
+        self.lean = self.lift = self.tilt = 0
+        self.gesture = self.listen = self.think = 0
 
 
 # Art coordinates use a 320 x 400 stage. Reuse the same outlines at any screen DPI.
@@ -258,7 +263,7 @@ def _arm(p, pose, side):
     p.translate(160 + 46 * side, 251)
     p.scale(side, 1)
     point = max(0, side * pose.gesture)
-    angle = 17 + 3 * sin(2 * pose.t) + pose.happy * 18
+    angle = 17 + 3 * sin(2 * pose.t) + pose.happy * 18 if pose.motion else 17
     angle += (90 - 34 * pose.gaze_y - angle) * point
     angle += (74 - angle) * pose.listen if side == 1 else 0
     angle += (-72 - angle) * pose.think if side == -1 else 0
@@ -277,7 +282,8 @@ def draw_companion(p, pose):
     p.save()
     p.translate(pose.lean, pose.lift)
     p.save()
-    _pivot(p, 128, 241, 4 * sin(2.5 * pose.t) + pose.lift)
+    if pose.motion:
+        _pivot(p, 128, 241, 4 * sin(2.5 * pose.t) + pose.lift)
     p.drawImage(*_part(_SCARF, 4, 210, 140, 66))
     p.restore()
     p.drawImage(*_part(_COAT, 88, 202, 144, 136))

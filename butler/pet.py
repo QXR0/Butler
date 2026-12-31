@@ -195,6 +195,7 @@ class PetWindow(QWidget):
         model = read_model(path)
         self._model = model
         self._settings.setValue("model", str(Path(path).absolute()))
+        self._settings.remove("builtin")
         self.model_changed.emit(model.name)
         self.update()
         return model.name
@@ -202,6 +203,7 @@ class PetWindow(QWidget):
     def reset_model(self):
         self._model = None
         self._settings.remove("model")
+        self._settings.setValue("builtin", True)
         self.model_changed.emit(self.model_name)
         self.update()
 
@@ -222,6 +224,12 @@ class PetWindow(QWidget):
             self.load_model(path)
         except ValueError as exc:
             self.error.emit(str(exc))
+
+    def set_motion(self, enabled: bool):
+        self._pose.motion = enabled
+        if not enabled:
+            self._pose.rest()
+        self.update()
 
     def set_pose(self, mode: str, mouth: float, expression: str, target: tuple | None):
         if not self.isVisible():
@@ -270,6 +278,8 @@ class PetWindow(QWidget):
         pose.lean = 2.6 * sin(1.5 * t) + 2 * pose.gesture
         pose.tilt = 1.4 * sin(1.6 * t) + 4 * pose.gaze_x + 3 * pose.listen - 3 * pose.think
         pose.lift = 2.1 * sin(2 * t) - 2 * pose.surprised - 1.4 * pose.mouth
+        if not pose.motion:
+            pose.rest()
         self.update()
 
     def showEvent(self, event):
@@ -280,7 +290,7 @@ class PetWindow(QWidget):
 
     def hideEvent(self, event):
         # A hidden companion may miss interruption and disconnect ticks.
-        self._pose = Pose(t=self._pose.t)
+        self._pose = Pose(t=self._pose.t, motion=self._pose.motion)
         self._drag = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         super().hideEvent(event)
