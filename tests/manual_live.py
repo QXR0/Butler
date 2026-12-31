@@ -32,7 +32,7 @@ PROMPTS = {
     "image": "请重新截图，逐位读出蓝框中的数字。",
     "chat": "请用普通话只说你好。",
     "long": "请慢慢从一数到三十，不要省略。",
-    "image_cut": "请重新截图，逐位读出蓝框中的数字，然后用英文再读一遍。",
+    "image_cut": "请先重新截图，逐位读出蓝框里的四个数字。读完再慢慢从一数到二十。",
     "cut": "停一下，只说好的。",
 }
 
@@ -77,6 +77,11 @@ foreach ($line in $sentences) {
 
 def ms(a, b):
     return round(1000 * (a - b)) if a and b else None
+
+
+def spoken_digits(text):
+    normalized = text.translate(str.maketrans("零一二三四五六七八九〇幺两", "0123456789012"))
+    return re.sub(r"[^0-9]", "", normalized)
 
 
 class Devices(FakePortAudio):
@@ -295,10 +300,8 @@ class Trial:
                 and monotonic() - self.audio.out[-1] > 0.45
             )
         )
-        raw = self.transcript.translate(
-            str.maketrans("零一二三四五六七八九〇幺两", "0123456789012")
-        )
-        digits = re.sub(r"[^0-9]", "", raw)
+        raw = self.transcript
+        digits = spoken_digits(raw)
         result = dict(
             kind=kind,
             tools=[k for k, _ in self.tools],
@@ -337,8 +340,9 @@ class Trial:
         print(self.route, json.dumps(result), flush=True)
         return result
 
-    async def interrupt(self, image=False):
+    async def interrupt(self, expected=None):
         self.reset()
+        image = expected is not None
         _, end = await self.audio.speak(self.clips["image_cut" if image else "long"])
         # A spoken preamble can precede the tool. Only interrupt an answer
         # after the screenshot and fresh model audio have both arrived.
@@ -355,7 +359,17 @@ class Trial:
         else:
             await self.wait(lambda: self.audio.out)
         await asyncio.sleep(0.45)
-        await self.wait(lambda: monotonic() - self.audio.out[-1] < 0.03, seconds=3)
+        # Allow time for the four digits, even with a spoken preamble. Record
+        # a missing match separately from whether the audio was interrupted.
+        deadline = monotonic() + 2.5
+        await self.wait(
+            lambda: (
+                (not image or expected in spoken_digits(self.transcript) or monotonic() >= deadline)
+                and monotonic() - self.audio.out[-1] < 0.03
+            ),
+            seconds=5,
+        )
+        read_current = image and expected in spoken_digits(self.transcript)
         self.transcript = ""
         start, cut_end = await self.audio.speak(self.clips["cut"])
         await self.wait(
@@ -376,19 +390,23 @@ class Trial:
             stop=max(0, ms(old[-1] + 0.02, start)) if old else None,
             late=sum(t > self.cleared[0] + 0.020 for t in old) if self.cleared else None,
             next=ms(new[0], cut_end) if new else None,
-            ok=(
+            interrupted=(
                 len(self.cuts) == len(self.cleared) == 1
                 and start <= self.cuts[0] <= cut_end
                 and bool(new)
-                and "好的" in self.transcript
             ),
+            acknowledged="好的" in self.transcript,
         )
+        result["ok"] = result["interrupted"] and result["acknowledged"]
         if image:
             result["images"] = len(self.images)
+            result["read_current"] = read_current
             result["preamble"] = self.audio.out[0] < self.images[0]
             result["sent"] = ms(self.images[0], end)
+            result["after_image"] = ms(next(t for t in self.audio.out if t > self.images[0]), end)
             result["ok"] &= (
-                [name for name, _ in self.tools] == ["look_at_screen"]
+                read_current
+                and [name for name, _ in self.tools] == ["look_at_screen"]
                 and len(self.images) == 1
                 and self.images[0] < start
             )
@@ -406,9 +424,10 @@ async def run_cases(trial, requested):
         try:
             if kind in ("cut", "image_cut"):
                 if kind == "image_cut":
-                    async with card("image", str(1000 + secrets.randbelow(9000))) as target:
+                    digits = str(1000 + secrets.randbelow(9000))
+                    async with card("image", digits) as target:
                         await trial.share(target.window)
-                        measurement = await trial.interrupt(image=True)
+                        measurement = await trial.interrupt(digits)
                         trial.call.screen.share("")
                 else:
                     measurement = await trial.interrupt()
