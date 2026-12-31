@@ -122,6 +122,11 @@ def test_pointer_only_returns_minimal_fields(desktop):
     assert win.read(WINDOW, "inspect_pointer") == {"status": "no_text"}
 
 
+def test_pointer_moved_within_window_discards_control(desktop):
+    desktop.auto.ElementFromPoint.side_effect = [desktop.child, object()]
+    assert win.read(WINDOW, "inspect_pointer") == {"status": "pointer_moved"}
+
+
 def test_occlusion_or_focus_change_blocks_out_of_scope_read(desktop):
     desktop.user.WindowFromPhysicalPoint = lambda _: 12
     desktop.user.GetForegroundWindow = lambda: 12
@@ -174,7 +179,7 @@ def test_visible_text_only_and_password_blocks_whole_window(desktop):
 
 
 def test_edit_fallback_rejects_address_bar(desktop):
-    desktop.root.FindFirst = Mock(side_effect=[None, desktop.child, None] * 2)
+    desktop.root.FindFirst = Mock(side_effect=[None, desktop.child, None, None] * 2)
     assert win.read(WINDOW, "read_page") == {"status": "no_text"}
     desktop.pattern.GetVisibleRanges = lambda: ranges("first\nsecond")
     assert win.read(WINDOW, "read_page")["scope"] == "edit"

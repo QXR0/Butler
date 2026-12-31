@@ -67,6 +67,18 @@ class Runtime:
         if not self._ending:
             await self._playback.select(model_id)
 
+    async def windows(self) -> None:
+        if self._call and not self._ending:
+            self._call.screen.pick()
+
+    async def dismiss_picker(self) -> None:
+        if self._call:
+            self._call.screen.dismiss_picker()
+
+    async def share(self, token: str) -> None:
+        if self._call and not self._ending:
+            self._call.screen.share(token)
+
     async def start(self, input_id: int, output_id: int) -> None:
         if self._session or self._ending:
             return
@@ -108,6 +120,7 @@ class Runtime:
                 processor=playback,
                 on_connected=connected,
                 on_status=reconnecting,
+                on_screen=self.emit,
             )
             await self._call.run()
             if not self._ending:
@@ -146,16 +159,16 @@ class Runtime:
             self._ending = True
             self.emit("call", "ending")
             if self._call:
-                call = self._call
-                call.set_muted(True)
+                # Close the mic gate and revoke all tool IDs before yielding.
+                await self._call.stop()
                 with suppress(Exception):
                     async with asyncio.timeout(6):
-                        await asyncio.gather(call.stop(), self._playback.close())
+                        await self._playback.close()
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(session, timeout=5)
 
     async def shutdown(self) -> None:
+        await self.hangup()
         if self._discovery:
             self._discovery.cancel()
             await asyncio.gather(self._discovery, return_exceptions=True)
-        await self.hangup()

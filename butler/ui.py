@@ -158,7 +158,7 @@ class _WindowDialog(QDialog):
         layout.addLayout(header)
         disclosure = _label(
             "本次通话中，Butler 会按需将所选窗口的选中文字、控件信息、页面文本及截图"
-            "发送至 Gemini 云端。请避开敏感信息，已发送的内容无法撤回。",
+            "发送至 Gemini 云端。切换标签页后仍会共享。请避开敏感信息，已发送的内容无法撤回。",
             "disclosure",
         )
         disclosure.setWordWrap(True)
@@ -216,6 +216,7 @@ class MainWindow(QMainWindow):
     hangup_requested = Signal()
     voice_requested = Signal(str)
     windows_requested = Signal()
+    dismiss_picker_requested = Signal()
     share_requested = Signal(str)
 
     def __init__(self):
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
         panels.addWidget(self._settings(), 46)
         layout.addLayout(panels, 1)
         self.window_dialog = _WindowDialog(self)
+        self.window_dialog.rejected.connect(self.dismiss_picker_requested)
         self.window_dialog.refresh.clicked.connect(self._request_windows)
         self.window_dialog.confirm.clicked.connect(self._confirm_share)
         self.setStyleSheet(_STYLE)
@@ -431,7 +433,9 @@ class MainWindow(QMainWindow):
     def _confirm_share(self):
         items = self.window_dialog.windows.selectedItems()
         if self.choose_window.isEnabled() and items:
-            self._request_share(items[0].data(Qt.ItemDataRole.UserRole))
+            token = items[0].data(Qt.ItemDataRole.UserRole)
+            self.window_dialog.accept()
+            self._request_share(token)
 
     def _request_share(self, token):
         self._share_pending = token

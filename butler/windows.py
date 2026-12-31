@@ -255,7 +255,8 @@ class _Reader:
             "enabled": bool(element.CurrentIsEnabled),
         }
         self._inside(element)
-        _pointer(self.window.hwnd)
+        current = self.auto.ElementFromPoint(_pointer(self.window.hwnd))
+        _check(self.auto.CompareElements(element, current), "pointer_moved")
         return info
 
     def _pattern(self, element):
@@ -271,6 +272,8 @@ class _Reader:
         self._check_passwords(element)
         result = _read_ranges(self._pattern(element).GetSelection(), 1024, "no_selection")
         self._inside(element)
+        self._check_passwords(element)
+        _check(self.auto.CompareElements(element, self.auto.GetFocusedElement()), "outside_window")
         _check(_user.GetForegroundWindow() == self.window.hwnd, "outside_window")
         return result
 
@@ -295,6 +298,7 @@ class _Reader:
             self._inside(element)
             result = _read_ranges(self._pattern(element).GetVisibleRanges(), 2048, "no_text")
             self._inside(element)
+            self._check_passwords(self.root)
             if role == ui.UIA_EditControlTypeId:
                 _check(len(result["text"].strip().splitlines()) > 1, "no_text")
                 result["scope"] = "edit"

@@ -24,7 +24,16 @@ class Desktop(QObject):
         self._thread = threading.Thread(target=lambda: asyncio.run(self._worker()), name="calls")
         self._thread.start()
         self._ready.wait()
-        for name in ("refresh", "start", "mute", "hangup", "voice"):
+        for name in (
+            "refresh",
+            "start",
+            "mute",
+            "hangup",
+            "voice",
+            "windows",
+            "dismiss_picker",
+            "share",
+        ):
             getattr(window, name + "_requested").connect(partial(self.request, name))
 
     def request(self, name: str, *args) -> None:

@@ -99,6 +99,19 @@ class FakeWebSocket:
     async def close(self):
         pass
 
+    def tool(self, name, call_id, **arguments):
+        fn = {"name": name, "id": call_id, "args": arguments}
+        self.received.put_nowait({"toolCall": {"functionCalls": [fn]}})
+
+    def cancel_tools(self, *ids):
+        self.received.put_nowait({"toolCallCancellation": {"ids": list(ids)}})
+
+    async def result(self, call_id):
+        message = await asyncio.wait_for(self.sent.get(), 7)
+        (response,) = message["tool_response"]["functionResponses"]
+        assert response["id"] == call_id
+        return response["response"]
+
     def output(self, data, **extra):
         blob = {"data": base64.b64encode(data).decode(), "mimeType": "audio/pcm;rate=24000"}
         self.received.put_nowait(
