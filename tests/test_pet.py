@@ -377,3 +377,100 @@ def test_resting_body_retains_blink_gaze_expression_and_mouth(
     clock += 0.25
     companion.set_pose("thinking", 0, "neutral", None)
     assert pose.think > 0.9 and pose.tilt != 0
+
+
+@pytest.fixture
+def doll(tmp_path):
+    folder = tmp_path / "doll"
+    folder.mkdir()
+    # Independent colored shapes for the rear accessory, front torso and two eyes.
+    atlas = QImage(360, 300, QImage.Format.Format_ARGB32)
+    atlas.fill(Qt.GlobalColor.transparent)
+    with QPainter(atlas) as painter:
+        painter.fillRect(10, 30, 160, 160, QColor("#ffb537"))
+        painter.fillRect(275, 15, 60, 260, QColor("#359e55"))
+        painter.fillRect(210, 110, 68, 150, QColor("#0d5abe"))
+        painter.fillRect(45, 60, 25, 23, QColor("#6901be"))
+        painter.fillRect(50, 64, 5, 9, QColor("#f2e4fd"))
+        painter.fillRect(112, 60, 25, 23, QColor("#69cebe"))
+    assert atlas.save(str(folder / "picture.png"))
+    manifest = {
+        "format": "butler-doll-1",
+        "name": "分层测试",
+        "atlas": "picture.png",
+        "head": [0, 0, 180, 210],
+        "body": [190, 0, 170, 300],
+        "stage": [110, 0, 240, 300],
+        "chin": [90, 120],
+        "neck": [235, 120],
+        "head_scale": 1,
+        "mouth": [93, 100],
+        "mouth_width": 20,
+        "front_head": [[10, 30], [170, 30], [170, 130], [10, 130]],
+        "front_body": [[210, 110], [278, 110], [278, 260], [210, 260]],
+        "left_iris": [40, 55, 35, 35],
+        "right_iris": [107, 55, 35, 35],
+        "left_lid": [[32, 45], [82, 45], [82, 96], [32, 96]],
+        "right_lid": [[100, 45], [150, 45], [150, 96], [100, 96]],
+        "left_tones": ["#ffb537", "#ffb537"],
+        "right_tones": ["#ffb537", "#ffb537"],
+    }
+    path = folder / "model.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return path
+
+
+def test_doll_preserves_eye_art_accessories_and_layer_order(companion, doll):
+    assert companion.load_model(doll) == "分层测试"
+    model = read_model(doll)
+
+    def render(pose):
+        image = QImage(320, 400, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            model.draw(painter, pose)
+        return image
+
+    rest = render(Pose())
+    assert rest.pixelColor(125, 101) == QColor("#6901be")
+    assert rest.pixelColor(210, 101) == QColor("#69cebe")
+    assert rest.pixelColor(260, 38) == QColor("#359e55")
+    assert rest.pixelColor(170, 164) == QColor("#ffb537")
+    assert rest.pixelColor(170, 202) == QColor("#0d5abe")
+    assert rest.pixelColor(245, 202) == QColor("#ffb537")
+    for pose in (
+        Pose(blink=1),
+        Pose(mouth=0.9),
+        Pose(shy=0.6),
+        Pose(gaze_x=1),
+        Pose(happy=1),
+        Pose(surprised=1, motion=False),
+        Pose(nervous=1, motion=False),
+    ):
+        frame = render(pose)
+        assert frame != rest
+        assert frame.copy(0, 270, 320, 100) == rest.copy(0, 270, 320, 100)
+    assert render(Pose(blink=1)).pixelColor(125, 101) != rest.pixelColor(125, 101)
+    assert render(Pose(tilt=4, lean=3, motion=False)) == rest
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("front_head", [[0, 0], [2, 2], [4, 1]]),
+        ("front_body", [[0, 0], [2, 2], [4, 1]]),
+        ("left_iris", [0, 0, 300, 300]),
+        ("left_lid", [[1, 1]]),
+        ("right_lid", [[0, 0], [25, 20], [20, 50]]),
+        ("right_tones", ["wrong", "color"]),
+        ("stage", [0, 0, 10, 0]),
+        ("mouth_width", 0),
+    ],
+)
+def test_invalid_doll_anchors_and_masks_fail_closed(doll, field, invalid):
+    data = json.loads(doll.read_text(encoding="utf-8"))
+    data[field] = invalid
+    doll.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_model(doll)

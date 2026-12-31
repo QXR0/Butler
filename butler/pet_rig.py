@@ -225,7 +225,7 @@ class EyeMask:
         )
         p.drawImage(self.iris, atlas, self.iris.translated(offset))
         p.restore()
-        if pose.blink < 0.025:
+        if pose.blink < 0.025 and pose.happy < 0.16:
             return
         p.save()
         p.setClipPath(self.eyelid, Qt.ClipOperation.IntersectClip)
@@ -237,19 +237,30 @@ class EyeMask:
         curve = rect.height() * (0.25 - 0.42 * pose.happy)
         edge = QPainterPath(QPointF(rect.left(), y))
         edge.quadTo(rect.center().x(), y + curve, rect.right(), y)
-        p.fillRect(rect, tones)
-        if pose.blink < 0.92:
-            opening = QPainterPath(edge)
-            opening.lineTo(rect.bottomRight())
-            opening.lineTo(rect.bottomLeft())
-            opening.closeSubpath()
-            p.save()
-            p.setClipPath(opening, Qt.ClipOperation.IntersectClip)
-            p.drawImage(rect, atlas, rect)
-            p.restore()
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(_pen("#3a1c23", rect.width() * 0.056))
-        p.drawPath(edge)
+        if pose.blink > 0.025:
+            p.fillRect(rect, tones)
+            if pose.blink < 0.92:
+                opening = QPainterPath(edge)
+                opening.lineTo(rect.bottomRight())
+                opening.lineTo(rect.bottomLeft())
+                opening.closeSubpath()
+                p.save()
+                p.setClipPath(opening, Qt.ClipOperation.IntersectClip)
+                p.drawImage(rect, atlas, rect)
+                p.restore()
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(_pen("#3a1c23", rect.width() * 0.056))
+            p.drawPath(edge)
+        if pose.happy > 0.16 and pose.blink < 0.75:
+            # A smile lifts the lower lid without covering the eye highlights.
+            y = rect.bottom() - rect.height() * 0.11 * pose.happy
+            smile = QPainterPath(QPointF(rect.left(), y))
+            smile.quadTo(rect.center().x(), y - rect.height() * 0.27 * pose.happy, rect.right(), y)
+            p.setPen(_pen("#974838", rect.width() * 0.019))
+            p.drawPath(smile)
+            smile.lineTo(rect.bottomRight())
+            smile.lineTo(rect.bottomLeft())
+            p.fillPath(smile, tones)
         p.restore()
 
 
@@ -267,7 +278,8 @@ class Doll(Atlas):
         p.rotate(pose.tilt * 0.8 + 2 * pose.shy - 0.6 * pose.mouth)
         p.scale(self.head_scale, self.head_scale)
         p.translate(
-            -self.chin.x() + pose.gaze_x * self.eye_span * 0.025,
+            -self.chin.x()
+            + self.eye_span * (pose.gaze_x * 0.025 + 0.014 * pose.nervous * sin(12 * pose.t)),
             -self.chin.y()
             + self.eye_span * (0.018 * pose.gaze_y + 0.032 * pose.shy - 0.017 * pose.surprised),
         )
@@ -275,6 +287,38 @@ class Doll(Atlas):
     @property
     def eye_span(self):
         return self.eyes[1].iris.center().x() - self.eyes[0].iris.center().x()
+
+    def _accents(self, p, pose):
+        eye = self.eyes[1].iris
+        if pose.nervous > 0.1:
+            p.save()
+            p.setOpacity(pose.nervous)
+            p.translate(eye.center().x() + eye.width() * 0.72, eye.bottom() + eye.height() * 0.02)
+            radius = eye.height() * 0.116
+            p.scale(radius, radius)
+            bead = QPainterPath(QPointF(0, 0))
+            bead.cubicTo(0.1, 1, 1, 1.6, 1, 2.5)
+            bead.cubicTo(1, 3.9, -1, 3.9, -1, 2.5)
+            bead.quadTo(-1, 1.8, 0, 0)
+            blue = QLinearGradient(0, 0, 0, 3.6)
+            blue.setColorAt(0, QColor("#eaffff"))
+            blue.setColorAt(1, QColor("#79c7f5"))
+            p.setBrush(blue)
+            p.setPen(_pen("#638db3", 0.16))
+            p.drawPath(bead)
+            _curve(p, "#ffffff", 0.26, (-0.49, 2.2), (-0.57, 2.5), (-0.38, 2.8))
+            p.restore()
+        if pose.surprised > 0.1:
+            p.save()
+            p.setOpacity(pose.surprised)
+            p.translate(eye.right() + eye.width() * 0.6, eye.top() - eye.height() * 0.28)
+            radius = eye.width() * 0.18
+            p.scale(radius, radius)
+            for color, width in (("#9a5644", 0.61), ("#fff0b9", 0.4)):
+                p.setPen(_pen(color, width))
+                p.drawLine(QPointF(0, -0.3), QPointF(0.46, -1.62))
+                p.drawLine(QPointF(0.63, 0.43), QPointF(1.66, -0.28))
+            p.restore()
 
     def _features(self, p, pose):
         for eye in self.eyes:
@@ -285,6 +329,7 @@ class Doll(Atlas):
                 blush.setColorAt(0, QColor(243, 66, 81, int(127 * pose.shy + 50 * pose.happy)))
                 blush.setColorAt(1, QColor(255, 124, 106, 0))
                 p.fillRect(self.head, blush)
+        self._accents(p, pose)
         if pose.mouth > 0.04:
             p.save()
             p.translate(self.mouth)
@@ -376,6 +421,7 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Atlas:
         if (
             iris.isEmpty()
             or not head.contains(iris)
+            or not lid.contains(iris.center())
             or not isinstance(tones, list)
             or len(tones) != 2
             or not all(isinstance(c, str) and QColor.isValidColorName(c) for c in tones)
@@ -392,11 +438,14 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Atlas:
         eyes = (eye("left"), eye("right"))
         mouth = point("mouth", head)
         mouth_width = values("mouth_width", 1)[0]
+        front = polygon("front_head", head)
         if (
             min(stage.width(), stage.height()) < 1
             or not stage.contains(neck)
             or eyes[0].iris.right() >= eyes[1].iris.left()
             or not 1 <= mouth_width <= head.width()
+            or not front.contains(mouth)
+            or any(not front.contains(eye.iris.center()) for eye in eyes)
         ):
             raise ValueError("请检查渲染范围、双眼顺序和嘴型宽度。")
         return Doll(
@@ -408,7 +457,7 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Atlas:
             neck,
             scale,
             stage,
-            polygon("front_head", head),
+            front,
             polygon("front_body", body),
             eyes,
             mouth,
