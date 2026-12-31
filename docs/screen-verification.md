@@ -1,4 +1,6 @@
-# Butler V0.2 屏幕感知验收
+# Butler V0.2 屏幕感知离线验收
+
+本文保留 `2b2b881` 的基线记录。后续真实问答发现单独发送视频帧可能导致模型读到上一张图，当前版本已改为在工具结果中附上本次 JPEG。最新的在线问答、第二版变声、打断数据与复测方法见[真实 Gemini Live 验收](live-verification.md)。
 
 2026-12-31 在本机 Windows、Python 3.13.9、Pipecat 1.19.0、Google Gen AI SDK 3.12.0 和 PySide6 Essentials 6.12.1 上核验。语音基线为 `c0c0603`。本轮未使用真实账号配额、麦克风、扬声器或训练音色。两组测试都使用模拟 Gemini WebSocket。
 
@@ -45,7 +47,7 @@ py -3.13 -m uv pip check --python .venv\Scripts\python.exe
 
 实现依据包括 [Gemini Live 工具行为](https://ai.google.dev/gemini-api/docs/live-api/tools#async-function-calling)、[按 ID 取消](https://ai.google.dev/api/live#BidiGenerateContentToolCallCancellation)、[实时视频输入](https://ai.google.dev/gemini-api/docs/live-api/capabilities#send-video)、[Windows 单窗口采集](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)、[UI Automation 线程模型](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)和[采集库释放问题](https://github.com/robmikh/Win32CaptureSample/issues/99)。
 
-## 仍待实测
+## 基线阶段待测项
 
 1. 用真实账号和无敏感内容的测试窗口验证中文闲聊不触发观察，指向按钮、选区、整页、图片各自触发合适工具。分两次显示独立随机数字卡，确认模型回答每次的新数字。客户端发送状态不能证明云端已读取或正确关联图片。
 2. 用真实鼠标和前台焦点验证浏览器、编辑器及不同权限的应用。开发期间的控件实测使用自建 Qt 窗口，指针坐标和焦点对象由测试注入。还需覆盖多显示器混合缩放、锁屏、HDR 和不提供完整辅助功能信息的应用。

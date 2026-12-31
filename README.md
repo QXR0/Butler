@@ -2,7 +2,7 @@
 
 V0.2 保留 Gemini Live 原生通话、预设发音人、插话、静音、挂断和重连。只用原声时无需安装变声服务。可选的本机 VCClient v3 能将 Gemini 的回复转换成已获授权的 RVC v2 音色。接通后还可以选择一个窗口，请 Butler 解释鼠标指向的控件、选中文字或页面内容。
 
-**屏幕观察默认关闭。** 已完成离线通话集成测试和 Windows 合成窗口实测。真实 Gemini 视觉问答、长通话和本机 RVC 听感仍需实测。详见 [V0.2 验收记录](docs/screen-verification.md)和 [V0.1 语音基线](docs/verification.md)。
+**屏幕观察默认关闭。** 本机已用真实 Gemini Live 和第二版 RVC 验证合成窗口的按钮、选区、换图问答及语音打断。计时截至软件播放端，麦克风和耳机听感、长通话仍待实测。详见[在线问答与延迟对比](docs/live-verification.md)、[离线和 Windows 验收](docs/screen-verification.md)及 [V0.1 语音基线](docs/verification.md)。
 
 ![共享单个窗口时的 Butler 界面，使用模拟设备、音色和窗口名](docs/screen-preview.png)
 
@@ -81,7 +81,7 @@ notepad.exe .env
 ## 数据和实现
 
 - PySide6 负责界面。后台 asyncio 循环运行 Pipecat 本地音频传输和 `GeminiLiveLLMService`。麦克风以 16 kHz 单声道 PCM16 上行，Gemini 的 24 kHz 原生音频只走原声或变声中的一路。保持双向转写关闭，不启动独立 ASR、TTS 或摄像头。
-- 观察任务在短时子进程中调用 Windows UI Automation 和 [Windows.Graphics.Capture 单窗口接口](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)。不持续录屏，不保存窗口标题、控件内容、选区或图片。截图经 SDK 作为[实时视觉输入](https://ai.google.dev/gemini-api/docs/live-api/capabilities#send-video)发送，工具仅回传状态。传输完成不保证模型已读到本次画面。
+- 观察任务在短时子进程中调用 Windows UI Automation 和 [Windows.Graphics.Capture 单窗口接口](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)。不持续录屏，不保存窗口标题、控件内容、选区或图片。每张 JPEG 和本次工具调用 ID 在同一条回复中发送。模型仍可能误读，请核对重要数字。
 - 每次通话有独立的播放处理器。回复编号、打断标记与变声连接代次共同拦截迟到帧。变声发送队列最多容纳 50 个 40 ms 音频块，超限丢弃最旧块并计数。收到插话时清除播放缓存，变声通道重新连接后才接收新音频。
 - `logs/calls.jsonl` 每次通话追加一条本机计时和计数记录，默认不保存录音、逐字稿、回复内容、请求体或密钥。可随时删除该文件。软件计时范围见[验收说明](docs/verification.md#计时口径)。
 - 与版本有关的接入点见 [Pipecat Gemini Live](https://docs.pipecat.ai/api-reference/server/services/s2s/gemini-live)、[Google 会话管理](https://ai.google.dev/gemini-api/docs/live-session)、[实时音频与插话](https://ai.google.dev/gemini-api/docs/live-guide)和[本次核对的 VCClient v3 协议](https://github.com/w-okada/voice-changer/blob/dee52c3e4cd7ac5965ae2400a0812729535fff15/src/apps/vcclient-server/docs/api.md)。升级依赖时应重新验证这些接口。
