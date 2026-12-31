@@ -1,14 +1,19 @@
 """Desktop controls. All I/O is owned by the controller, outside the Qt thread."""
 
+from html import escape
 from time import monotonic
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -17,7 +22,7 @@ from .ui_art import Picker, Ribbon, Switch, icon
 
 _STYLE = """
 QWidget { color: #172e2a; font: 14px "Microsoft YaHei UI"; }
-QWidget#body { background-color: #f2f6f5; }
+QWidget#body, QDialog { background-color: #f2f6f5; }
 QLabel { background: transparent; }
 QLabel#brand { font: bold 24px "Segoe UI"; }
 QLabel#muted { color: #596e6b; font-size: 13px; }
@@ -41,6 +46,16 @@ QPushButton:hover { background: #e6f2ed; }
 QPushButton:pressed { background: #cee5dd; }
 QPushButton:disabled { background: #f3f6f5; color: #83938e; }
 QPushButton:focus { border: 2px solid #0a7968; }
+QPushButton#stop_share { color: #a6373d; border-color: #e9babe; }
+QPushButton#stop_share:hover { background: #ffefef; }
+QPushButton#confirm:enabled { background: #087268; border-color: #087268; color: white; }
+QPushButton#confirm:hover { background: #085e55; }
+QListWidget {
+    border: 1px solid #cad7d5; border-radius: 10px; padding: 4px; background: white;
+}
+QListWidget::item { border-radius: 6px; padding: 8px; }
+QListWidget::item:hover { background: #e6f2ed; }
+QListWidget::item:selected { color: #104039; background: #bbefd9; }
 QPushButton#call, QPushButton#hangup, QPushButton#mute {
     padding: 10px 12px; font-size: 16px; font-weight: bold; color: white;
     border: 1px solid transparent; border-radius: 14px;
@@ -92,12 +107,116 @@ def _button(title, role, symbol=None, color="#214b46"):
     return button
 
 
+def _window_label(title):
+    # Titles come from other applications. Keep each choice on a single line.
+    return " ".join(title.split())
+
+
+class _ShareNotice(QLabel):
+    """Keep long window titles out of the main layout's size calculation."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("muted")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def display(self, text):
+        self.setAccessibleName(text)
+        self.setToolTip(f"<qt>{escape(text)}</qt>")
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        self.setText(
+            self.fontMetrics().elidedText(
+                self.accessibleName(), Qt.TextElideMode.ElideMiddle, self.width()
+            )
+        )
+
+
+class _WindowDialog(QDialog):
+    """Non-modal so mute, stop sharing and hangup remain accessible."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("共享窗口 · Butler")
+        self.setMinimumSize(390, 320)
+        self.resize(450, 360)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(12)
+        header = QHBoxLayout()
+        header.addWidget(_label("选择一个窗口", "section"))
+        header.addStretch()
+        self.refresh = _button("刷新列表", "windows", "refresh")
+        header.addWidget(self.refresh)
+        layout.addLayout(header)
+        disclosure = _label(
+            "本次通话中，Butler 会按需将所选窗口的选中文字、控件信息、页面文本及截图"
+            "发送至 Gemini 云端。请避开敏感信息，已发送的内容无法撤回。",
+            "disclosure",
+        )
+        disclosure.setWordWrap(True)
+        layout.addWidget(disclosure)
+        self.windows = QListWidget()
+        self.windows.setAccessibleName("可共享窗口")
+        self.windows.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.windows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self.windows, 1)
+        actions = QHBoxLayout()
+        self.hint = _label("", "muted")
+        self.hint.setWordWrap(True)
+        actions.addWidget(self.hint, 1)
+        self.cancel = _button("取消", "cancel")
+        self.confirm = _button("开始共享", "confirm")
+        actions.addWidget(self.cancel)
+        actions.addWidget(self.confirm)
+        layout.addLayout(actions)
+        for button in (self.refresh, self.cancel, self.confirm):
+            button.setAutoDefault(False)
+        self.cancel.clicked.connect(self.reject)
+        self.finished.connect(self.windows.clear)
+        self.windows.itemSelectionChanged.connect(
+            lambda: self.confirm.setEnabled(bool(self.windows.selectedItems()))
+        )
+
+    def load(self, changing):
+        self.windows.clear()
+        self.confirm.setEnabled(False)
+        self.confirm.setText("确认更换" if changing else "开始共享")
+        self.refresh.setEnabled(False)
+        self.hint.setText("正在查找可共享窗口…")
+        if not self.isVisible():
+            # Keep the microphone and hangup controls reachable even on compact displays.
+            parent = self.parentWidget()
+            self.move(parent.mapToGlobal(QPoint(parent.width() - self.width() - 12, 64)))
+            self.show()
+
+    def populate(self, windows, message, changing):
+        self.refresh.setEnabled(True)
+        self.windows.clear()
+        for token, title in windows:
+            label = _window_label(title)
+            item = QListWidgetItem(label, self.windows)
+            item.setData(Qt.ItemDataRole.UserRole, token)
+            item.setToolTip(f"<qt>{escape(label)}</qt>")
+        hint = "确认前仍在共享原窗口。" if changing else "仅供查看，静音时暂停。"
+        self.hint.setText(message or (hint if windows else "未找到可共享窗口，请刷新列表。"))
+
+
 class MainWindow(QMainWindow):
     refresh_requested = Signal()
     start_requested = Signal(int, int)
     mute_requested = Signal(bool)
     hangup_requested = Signal()
     voice_requested = Signal(str)
+    windows_requested = Signal()
+    share_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -113,6 +232,8 @@ class MainWindow(QMainWindow):
         self._device_error = "正在查找音频设备…"
         self._models_error = "正在查找本地音色…"
         self._muted = False
+        self._shared = self._share_message = ""
+        self._share_pending: str | None = None
         self._connected_at = None
         self._timer = QTimer(self, interval=1000)
         self._timer.timeout.connect(self._update_status)
@@ -131,7 +252,14 @@ class MainWindow(QMainWindow):
         header.addWidget(_label("Butler", "brand"))
         header.addSpacing(4)
         header.addWidget(_label("语音通话", "muted"))
-        header.addStretch()
+        self.share_notice = _ShareNotice()
+        header.addWidget(self.share_notice, 1)
+        self.choose_window = _button("共享窗口", "share", "window")
+        self.choose_window.clicked.connect(self._request_windows)
+        self.stop_share = _button("停止共享", "stop_share")
+        self.stop_share.clicked.connect(lambda: self._request_share(""))
+        header.addWidget(self.choose_window)
+        header.addWidget(self.stop_share)
         self.refresh = _button("刷新", "refresh", "refresh")
         self.refresh.setToolTip("重新加载 .env、音频设备和本地音色")
         self.refresh.clicked.connect(self.refresh_requested)
@@ -143,6 +271,9 @@ class MainWindow(QMainWindow):
         panels.addWidget(self._call_panel(), 54)
         panels.addWidget(self._settings(), 46)
         layout.addLayout(panels, 1)
+        self.window_dialog = _WindowDialog(self)
+        self.window_dialog.refresh.clicked.connect(self._request_windows)
+        self.window_dialog.confirm.clicked.connect(self._confirm_share)
         self.setStyleSheet(_STYLE)
         self._render()
 
@@ -255,6 +386,9 @@ class MainWindow(QMainWindow):
     def set_call(self, state, message=""):
         self._call = state
         self._call_message = message
+        if state != "connected":
+            self._shared = self._share_message = ""
+            self._share_pending = None
         if state in ("idle", "error"):
             self._timer.stop()
             self._connected_at = None
@@ -279,6 +413,39 @@ class MainWindow(QMainWindow):
     def set_muted(self, muted):
         self._muted = muted
         self._render()
+
+    def _request_windows(self):
+        dialog = self.window_dialog
+        if not self.choose_window.isEnabled() or (
+            dialog.isVisible() and not dialog.refresh.isEnabled()
+        ):
+            return
+        dialog.load(bool(self._shared))
+        self.windows_requested.emit()
+
+    def set_windows(self, windows: list[tuple[str, str]], message: str = ""):
+        dialog = self.window_dialog
+        if dialog.isVisible() and not dialog.refresh.isEnabled():
+            dialog.populate(windows, message, bool(self._shared))
+
+    def _confirm_share(self):
+        items = self.window_dialog.windows.selectedItems()
+        if self.choose_window.isEnabled() and items:
+            self._request_share(items[0].data(Qt.ItemDataRole.UserRole))
+
+    def _request_share(self, token):
+        self._share_pending = token
+        self._render_share()
+        self.share_requested.emit(token)
+
+    def set_shared(self, label: str, message: str = ""):
+        if self._call != "connected" or (self._share_pending == "" and label and not message):
+            return
+        if self._shared and not label and self.window_dialog.isVisible():
+            self.window_dialog.reject()
+        self._shared, self._share_message = _window_label(label), message
+        self._share_pending = None
+        self._render_share()
 
     def _start(self):
         self.set_call("connecting")
@@ -338,6 +505,30 @@ class MainWindow(QMainWindow):
         self.mute.setText("取消静音" if self._muted else "静音")
         self.mute.setIcon(icon("muted" if self._muted else "microphone", "white"))
         self._render_voice()
+        self._render_share()
+
+    def _render_share(self):
+        connected = self._call == "connected"
+        pending = self._share_pending is not None
+        self.choose_window.setEnabled(connected and not self._muted and not pending)
+        self.choose_window.setText("更换窗口" if self._shared else "共享窗口")
+        self.stop_share.setVisible(bool(self._shared) or pending)
+        self.stop_share.setEnabled(bool(self._shared or pending) and self._share_pending != "")
+        if not self.choose_window.isEnabled() and self.window_dialog.isVisible():
+            self.window_dialog.reject()
+        if pending:
+            notice = "正在确认共享…" if self._share_pending else "正在停止共享…"
+        elif self._shared:
+            state = "共享已暂停" if self._muted else "正在共享"
+            notice = f"{state} · {self._shared}"
+            if self._share_message:
+                notice += f" · {self._share_message}"
+        else:
+            notice = self._share_message or ("未共享窗口" if connected else "接通后可共享单个窗口")
+        self.share_notice.setStyleSheet(
+            "color: #087268; font-weight: bold;" if self._shared else ""
+        )
+        self.share_notice.display(notice)
 
     def _render_voice(self):
         ready = self._voice in ("original", "active")
@@ -366,5 +557,5 @@ class MainWindow(QMainWindow):
         self.voice_notice.setStyleSheet("color: #a6373d;" if failed else "")
 
     def closeEvent(self, event):
-        self.hangup_requested.emit()
+        self._hangup()
         super().closeEvent(event)
