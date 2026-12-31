@@ -53,6 +53,7 @@ async def test_explicit_blocking_tools_and_no_implicit_consent(phone):
         "get_selection",
         "read_page",
         "look_at_screen",
+        "zoom_pointer",
     }
     assert all(fn["behavior"] == "BLOCKING" for fn in declarations)
     assert all("parameters" not in fn and "parametersJsonSchema" not in fn for fn in declarations)
@@ -327,3 +328,19 @@ async def test_timeout_and_failures_are_content_free_and_do_not_end_call(phone, 
     assert phone.wire.sent.empty()
     phone.wire.output(b"D" * 960, turnComplete=True)
     await asyncio.wait_for(phone.audio.written.wait(), 1)
+
+
+async def test_zoom_is_bound_to_pointer_scope_and_shares_throttle(phone):
+    await authorize(phone)
+    phone.read.return_value = card("green")
+    phone.wire.tool("zoom_pointer", "detail")
+    await phone.expect("reading", "zooming")
+    msg = await asyncio.wait_for(phone.wire.sent.get(), 2)
+    (response,) = msg["tool_response"]["functionResponses"]
+    assert (response["id"], response["name"]) == ("detail", "zoom_pointer")
+    assert response["response"]["scope"] == "pointer_area"
+    assert len(response["parts"]) == 1
+    await phone.expect("reading", "sent")
+    phone.wire.tool("look_at_screen", "other")
+    assert await phone.wire.result("other") == {"status": "busy"}
+    phone.read.assert_awaited_once_with(EDITOR, "zoom_pointer")

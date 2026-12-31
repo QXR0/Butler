@@ -414,6 +414,7 @@ class MainWindow(QMainWindow):
 
     def set_muted(self, muted):
         self._muted = muted
+        self._share_message = ""
         self._render()
 
     def _request_windows(self):
@@ -442,11 +443,28 @@ class MainWindow(QMainWindow):
         self._render_share()
         self.share_requested.emit(token)
 
+    def set_reading(self, state):
+        if not self._shared or self._share_pending is not None or self._muted:
+            return
+        self._share_message = {
+            "reading": "读取中…",
+            "capturing": "截图中…",
+            "zooming": "局部截图中…",
+            "locating": "定位中…",
+            "sent": "已发送截图",
+            "done": "读取完成",
+            "failed": "未能读取或定位",
+            "cancelled": "已取消",
+        }.get(state, "")
+        self._render_share()
+
     def set_shared(self, label: str, message: str = ""):
         if self._call != "connected" or (self._share_pending == "" and label and not message):
             return
         if self._shared and not label and self.window_dialog.isVisible():
             self.window_dialog.reject()
+        if self._shared and not label and not message:
+            message = "已停止共享"
         self._shared, self._share_message = _window_label(label), message
         self._share_pending = None
         self._render_share()
