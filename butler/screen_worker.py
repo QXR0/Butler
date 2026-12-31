@@ -130,6 +130,7 @@ def _main():
     request = json.load(sys.stdin.buffer)
     phases = {"startup": _elapsed(request["start"])}
     try:
+        windows.prepare_reader()
         result = _read(
             windows.Window(**request["window"]), request["name"], request["label"], phases
         )
