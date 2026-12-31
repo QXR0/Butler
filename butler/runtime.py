@@ -22,6 +22,7 @@ class Runtime:
         self._session: asyncio.Task | None = None
         self._discovery: asyncio.Task | None = None
         self._ending = False
+        self._guides_enabled = True
         self._playback = self._new_playback()
 
     def _new_playback(self) -> Playback:
@@ -66,6 +67,17 @@ class Runtime:
     async def voice(self, model_id: str) -> None:
         if not self._ending:
             await self._playback.select(model_id)
+
+    async def guides(self, enabled: bool) -> None:
+        self._guides_enabled = enabled
+        if self._call:
+            self._call.screen.guidance.enabled = enabled
+            if not enabled:
+                await self.clear_guide()
+
+    async def clear_guide(self) -> None:
+        if self._call:
+            self._call.screen.guidance.clear()
 
     async def windows(self) -> None:
         if self._call and not self._ending:
@@ -122,6 +134,7 @@ class Runtime:
                 on_status=reconnecting,
                 on_screen=self.emit,
             )
+            self._call.screen.guidance.enabled = self._guides_enabled
             await self._call.run()
             if not self._ending:
                 reason = "通话已断开，请检查网络并重试。"

@@ -184,6 +184,7 @@ class _Gemini(GeminiLiveLLMService):
             ]
         content = message.server_content
         if content and content.interrupted:
+            self.call.screen.guidance.clear()
             self._discard = True
         if content and self._discard:
             # The interrupted turn ends with turn_complete. A trailing model
@@ -191,6 +192,7 @@ class _Gemini(GeminiLiveLLMService):
             content.model_turn = None
         await super()._handle_server_message(message)
         if content and content.turn_complete:
+            self.call.screen.guidance.evidence = None
             self._discard = False
 
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):

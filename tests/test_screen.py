@@ -54,9 +54,15 @@ async def test_explicit_blocking_tools_and_no_implicit_consent(phone):
         "read_page",
         "look_at_screen",
         "zoom_pointer",
+        "guide_control",
+        "guide_image",
     }
     assert all(fn["behavior"] == "BLOCKING" for fn in declarations)
-    assert all("parameters" not in fn and "parametersJsonSchema" not in fn for fn in declarations)
+    for fn in declarations:
+        if fn["name"] in screen.GUIDE_TOOLS:
+            assert set(fn["parameters"]["required"]) == set(screen.PARAMETERS[fn["name"]])
+        else:
+            assert "parameters" not in fn and "parametersJsonSchema" not in fn
     assert "inputAudioTranscription" not in setup and "outputAudioTranscription" not in setup
     phone.wire.tool("look_at_screen", "a")
     assert await phone.wire.result("a") == {"status": "not_shared"}
@@ -153,7 +159,8 @@ async def test_context_no_caption_and_only_declared_zero_argument_tools(phone, t
 def attached_image(frame, call_id):
     (reply,) = frame["tool_response"]["functionResponses"]
     assert reply["id"] == call_id and reply["name"] == "look_at_screen"
-    assert reply["response"] == {"status": "ok", "scope": "shared_window"}
+    assert reply["response"]["status"] == "ok"
+    assert reply["response"]["scope"] == "shared_window"
     (part,) = reply["parts"]
     blob = part.get("inlineData") or part["inline_data"]
     assert blob.get("mimeType", blob.get("mime_type")) == "image/jpeg"

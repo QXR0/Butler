@@ -5,6 +5,7 @@ from time import monotonic
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -24,6 +25,8 @@ _STYLE = """
 QWidget { color: #172e2a; font: 14px "Microsoft YaHei UI"; }
 QWidget#body, QDialog { background-color: #f2f6f5; }
 QLabel { background: transparent; }
+QCheckBox { spacing: 7px; font-size: 13px; }
+QCheckBox::indicator { width: 16px; height: 16px; }
 QLabel#brand { font: bold 24px "Segoe UI"; }
 QLabel#muted { color: #596e6b; font-size: 13px; }
 QLabel#title { color: white; font: 600 32px "Segoe UI"; }
@@ -224,7 +227,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Butler · 语音通话")
         self.setWindowIcon(icon("brand", "#91f5c2", 32))
         desktop = self.screen().availableGeometry()
-        self.resize(min(944, desktop.width() - 24), min(600, desktop.height() - 48))
+        self.resize(min(944, desktop.width() - 24), min(650, desktop.height() - 48))
         self._call = "idle"
         self._voice = "original"
         self._voice_id = ""
@@ -272,6 +275,18 @@ class MainWindow(QMainWindow):
         panels.addWidget(self._call_panel(), 54)
         panels.addWidget(self._settings(), 46)
         layout.addLayout(panels, 1)
+        self.options = QHBoxLayout()
+        self.options.setSpacing(14)
+        self.guides = QCheckBox("视觉指引")
+        self.guides.setChecked(True)
+        self.guides.setToolTip("仅在已共享的窗口上标注，不代你操作。按 Esc 撤下标注。")
+        self.clear_guide = _button("清除标注", "clear_guide")
+        self.clear_guide.setToolTip("撤下本次标注（Esc）")
+        self.clear_guide.setEnabled(False)
+        self.options.addWidget(self.guides)
+        self.options.addWidget(self.clear_guide)
+        self.options.addStretch()
+        layout.addLayout(self.options)
         self.window_dialog = _WindowDialog(self)
         self.window_dialog.rejected.connect(self.dismiss_picker_requested)
         self.window_dialog.refresh.clicked.connect(self._request_windows)
