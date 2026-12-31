@@ -1,10 +1,18 @@
 """Two cutout sprites joined at the neck with a procedural anime face."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite, sin
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
 
 from .pet_art import CANVAS, Pose
 
@@ -115,6 +123,7 @@ class Rig:
     nose: QPointF
     mouth: QPointF
     eye_color: QColor
+    _surface: QImage = field(default_factory=QImage, init=False)
 
     def _face(self, p, pose):
         scale = self.eye_width / 60
@@ -140,25 +149,53 @@ class Rig:
         p.restore()
 
     def draw(self, painter, pose: Pose):
+        # Bilinear sampling alone loses thin strokes on small desktop windows.
+        physical = painter.deviceTransform().mapRect(CANVAS).size().toSize()
+        if physical.height() > 720 or physical.isEmpty():
+            self._paint(painter, pose)
+            return
+        size = physical * 2
+        if self._surface.size() != size:
+            self._surface = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+        self._surface.fill(Qt.GlobalColor.transparent)
+        with QPainter(self._surface) as stage:
+            stage.setRenderHint(QPainter.RenderHint.Antialiasing)
+            stage.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            stage.scale(size.width() / CANVAS.width(), size.height() / CANVAS.height())
+            self._paint(stage, pose)
+        painter.drawImage(CANVAS, self._surface)
+
+    def _paint(self, p, pose):
         upper = (self.chin.y() - self.head.top()) * self.head_scale
         height = upper + self.body.bottom() - self.neck.y()
         factor = min(
             384 / height, 308 / max(self.body.width(), self.head.width() * self.head_scale)
         )
-        p = painter
         p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(31, 18, 58, 43))
+        p.drawEllipse(QPointF(160, 391), 27, 4)
         p.translate(CANVAS.center().x(), 395)
         p.scale(factor, factor)
-        p.rotate(0.31 * pose.lean + 0.46 * pose.think)
+        p.rotate(0.30 * pose.lean + 0.55 * pose.think - 0.65 * pose.gesture)
+        p.shear(-pose.listen * 0.005 - pose.nervous * 0.004 * sin(8 * pose.t), 0)
         p.scale(1, 1 - pose.lift * 0.0021)
         p.translate(-self.neck.x(), -self.body.bottom())
         p.drawImage(self.body, self.atlas, self.body)
         p.translate(self.neck)
-        p.rotate(pose.tilt + 2 * pose.shy - 0.85 * pose.mouth)
+        p.rotate(pose.tilt + 3 * pose.shy - 1.5 * pose.mouth + 2 * pose.listen - 3 * pose.think)
         p.scale(self.head_scale, self.head_scale)
         p.translate(
-            -self.chin.x() + 5 * pose.gaze_x,
-            -self.chin.y() + 5 * pose.gaze_y + 3 * sin(1.6 * pose.t),
+            -self.chin.x() + self.eye_width * 0.08 * pose.gaze_x,
+            -self.chin.y()
+            + self.eye_width
+            * (
+                0.08 * pose.gaze_y
+                + 0.05 * sin(1.6 * pose.t)
+                + 0.11 * pose.shy
+                - 0.05 * pose.surprised
+                + 0.04 * pose.mouth
+            ),
         )
         p.drawImage(self.head, self.atlas, self.head)
         self._face(p, pose)
@@ -186,7 +223,7 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Rig:
 
     head, body = (QRectF(*values(key, 4)) for key in ("head", "body"))
     if any(
-        r.isEmpty() or not QRectF(atlas.rect()).contains(r) for r in (head, body)
+        min(r.width(), r.height()) < 1 or not QRectF(atlas.rect()).contains(r) for r in (head, body)
     ) or head.intersects(body):
         raise ValueError("头部和身体必须在图集内且互不重叠。")
     scale, gap, width = (values(key, 1)[0] for key in ("head_scale", "eye_gap", "eye_width"))
@@ -195,18 +232,26 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Rig:
         raise ValueError("缺少有效的瞳色。")
     if not (0.05 <= scale <= 5 and 1 <= width < gap and width + gap <= head.width()):
         raise ValueError("头部比例或眼睛间距无效。")
+    chin, neck = point("chin", head), point("neck", body)
+    eyes, nose, mouth = (point(key, head) for key in ("eyes", "nose", "mouth"))
+    if (
+        neck.y() >= body.bottom()
+        or not (eyes.y() < nose.y() < mouth.y() < chin.y())
+        or min(eyes.x() - head.left(), head.right() - eyes.x()) < (width + gap) / 2
+    ):
+        raise ValueError("请检查五官与颈部锚点的相对位置。")
     return Rig(
         name,
         atlas,
         head,
         body,
-        point("chin", head),
-        point("neck", body),
+        chin,
+        neck,
         scale,
-        point("eyes", head),
+        eyes,
         gap,
         width,
-        point("nose", head),
-        point("mouth", head),
+        nose,
+        mouth,
         QColor(color),
     )
