@@ -1,0 +1,111 @@
+"""Opt-in Windows fixtures for Gemini Live. No user window enumeration or synthetic input."""
+
+import asyncio
+import os
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+
+from butler import windows
+from butler.settings import ROOT
+
+TITLE = "Butler · 测试窗口"
+
+
+def _show(kind, digits):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QCursor, QFont, QPainter, QPen, QPixmap, QTextCursor
+    from PySide6.QtWidgets import (
+        QApplication,
+        QLabel,
+        QPlainTextEdit,
+        QPushButton,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    app = QApplication([])
+    widget = QWidget()
+    widget.setWindowTitle(TITLE)
+    widget.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+    widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, kind != "selection")
+    widget.setStyleSheet("background: white; color: #132544; font: 24px 'Microsoft YaHei UI'")
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(0, 0, 0, 0)
+    if kind == "pointer":
+        button = QPushButton(f"导出 {digits}")
+        button.setFixedSize(250, 96)
+        button.setStyleSheet("border: 3px solid #1760bf; background: #ebf5ff")
+        layout.addWidget(button)
+        widget.adjustSize()
+        widget.move(QCursor.pos() - widget.rect().center())
+    elif kind == "selection":
+        left = f"{(int(digits) + 4231) % 10000:04d}   "
+        right = f"   {(int(digits) + 8276) % 10000:04d}"
+        edit = QPlainTextEdit(left + digits + right)
+        edit.setReadOnly(True)
+        edit.setFixedSize(380, 80)
+        edit.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        layout.addWidget(edit)
+    elif kind == "image":
+        pixmap = QPixmap(440, 192)
+        pixmap.fill(Qt.GlobalColor.white)
+        with QPainter(pixmap) as painter:
+            painter.setPen(QPen(Qt.GlobalColor.blue, 5))
+            painter.drawRect(pixmap.rect().adjusted(12, 12, -12, -12))
+            painter.setFont(QFont("Consolas", 76, QFont.Weight.Bold))
+            painter.setPen(Qt.GlobalColor.black)
+            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, digits)
+        picture = QLabel()
+        picture.setAccessibleName("蓝框数字卡")
+        picture.setPixmap(pixmap)
+        layout.addWidget(picture)
+    else:
+        raise ValueError("Unexpected synthetic window type")
+    widget.show()
+    if kind == "selection":
+        widget.activateWindow()
+        edit.setFocus()
+        cursor = edit.textCursor()
+        cursor.setPosition(len(left))
+        cursor.setPosition(len(left + digits), QTextCursor.MoveMode.KeepAnchor)
+        edit.setTextCursor(cursor)
+    QTimer.singleShot(350, lambda: print(int(widget.winId()), flush=True))
+    QTimer.singleShot(60000, app.quit)
+    app.exec()
+
+
+@asynccontextmanager
+async def card(kind: str, digits: str):
+    """Yield a live child window containing only synthetic test data."""
+    if kind not in ("pointer", "selection", "image") or len(digits) != 4 or not digits.isdecimal():
+        raise ValueError("Use pointer, selection or image with four digits")
+    env = {**os.environ, "__PYVENV_LAUNCHER__": sys.executable, "QT_QPA_PLATFORM": "windows"}
+    env.pop("GOOGLE_API_KEY", None)
+    env.pop("GEMINI_API_KEY", None)
+    child = await asyncio.create_subprocess_exec(
+        sys._base_executable,
+        "-m",
+        "tests.live_cards",
+        kind,
+        digits,
+        env=env,
+        cwd=ROOT,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        hwnd = int(await asyncio.wait_for(child.stdout.readline(), 8))
+        identity = windows._identity(hwnd)
+        if not identity or identity[0] != child.pid:
+            raise RuntimeError("Cannot confirm the synthetic window owner")
+        pid, tid, created, exe = identity
+        yield windows.Window(hwnd, pid, exe, TITLE, tid, created)
+    finally:
+        if child.returncode is None:
+            child.terminate()
+        await child.wait()
+
+
+if __name__ == "__main__":
+    _show(*sys.argv[1:])
