@@ -32,7 +32,7 @@ PROMPTS = {
     "image": "请重新截图，逐位读出蓝框中的数字。",
     "chat": "请用普通话只说你好。",
     "long": "请慢慢从一数到三十，不要省略。",
-    "image_cut": "请先重新截图，逐位读出蓝框里的四个数字。读完再慢慢从一数到二十。",
+    "image_cut": "请重新截图，逐位读出蓝框中的四个数字，然后按顺序举例解释每一位数字。",
     "cut": "停一下，只说好的。",
 }
 
@@ -359,15 +359,15 @@ class Trial:
         else:
             await self.wait(lambda: self.audio.out)
         await asyncio.sleep(0.45)
-        # Allow time for the four digits, even with a spoken preamble. Record
-        # a missing match separately from whether the audio was interrupted.
-        deadline = monotonic() + 2.5
+        # A preamble may still be playing after send_tool_response returns.
+        # Give the model time to read the card before interrupting its count.
+        deadline = monotonic() + 5.5
         await self.wait(
             lambda: (
                 (not image or expected in spoken_digits(self.transcript) or monotonic() >= deadline)
                 and monotonic() - self.audio.out[-1] < 0.03
             ),
-            seconds=5,
+            seconds=8,
         )
         read_current = image and expected in spoken_digits(self.transcript)
         self.transcript = ""
@@ -379,21 +379,23 @@ class Trial:
                 and monotonic() - self.audio.out[-1] > 0.45
             )
         )
+        # An interruption inherited from the previous question cannot be
+        # used as the start of this question's late-audio measurement.
+        cuts = [t for t in self.cuts if start <= t <= cut_end]
+        clears = [t for t in self.cleared if start <= t <= cut_end]
         old = [t for t in self.audio.out if t < cut_end]
         new = [t for t in self.audio.out if t >= cut_end]
         result = dict(
             kind="image_cut" if image else "cut",
             first_pcm=ms(self.pcm[0], end),
             voice=ms(self.audio.out[0], end),
-            interrupt=ms(self.cuts[0], start) if self.cuts else None,
-            cleared=ms(self.cleared[0], start) if self.cleared else None,
+            interrupt=ms(cuts[0], start) if cuts else None,
+            cleared=ms(clears[0], start) if clears else None,
             stop=max(0, ms(old[-1] + 0.02, start)) if old else None,
-            late=sum(t > self.cleared[0] + 0.020 for t in old) if self.cleared else None,
+            late=sum(t > clears[0] + 0.020 for t in old) if clears else None,
             next=ms(new[0], cut_end) if new else None,
             interrupted=(
-                len(self.cuts) == len(self.cleared) == 1
-                and start <= self.cuts[0] <= cut_end
-                and bool(new)
+                len(self.cuts) == len(self.cleared) == 1 and bool(cuts and clears) and bool(new)
             ),
             acknowledged="好的" in self.transcript,
         )
@@ -448,6 +450,7 @@ async def run_cases(trial, requested):
                         passed &= (await trial.question(kind, digits))["correct"]
                     trial.call.screen.share("")
         except TimeoutError:
+            trial.call.screen.share("")
             print(
                 "timeout",
                 kind,
@@ -458,6 +461,16 @@ async def run_cases(trial, requested):
                 len(trial.audio.out),
                 len(trial.cuts),
                 flush=True,
+            )
+            # A model which skipped the screenshot can still be talking.
+            # Wait for its turn to drain or abort this session.
+            await trial.wait(
+                lambda: (
+                    trial.completions
+                    and trial.completions[-1] > trial.audio.last_input
+                    and (not trial.audio.out or monotonic() - trial.audio.out[-1] > 0.45)
+                ),
+                seconds=12,
             )
             passed = False
             break
