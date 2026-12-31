@@ -10,7 +10,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QImageReader
 
 from .pet_art import CANVAS, Pose
-from .pet_rig import Rig, read_rig
+from .pet_rig import Atlas, read_rig
 
 _REQUIRED = {"base", "eyes", "blink", "closed", "open"}
 _OPTIONAL = {
@@ -103,7 +103,7 @@ def _layer(path: Path, value, count: int):
     return layer
 
 
-def _read_model(path: Path) -> Model | Rig:
+def _read_model(path: Path) -> Model | Atlas:
     if path.drive.startswith("\\\\") or path.resolve().drive.startswith("\\\\"):
         raise ValueError("请选择本机磁盘上的角色包。")
     if path.is_dir():
@@ -116,12 +116,13 @@ def _read_model(path: Path) -> Model | Rig:
     if not isinstance(manifest, dict) or manifest.get("format") not in (
         "butler-png-1",
         "butler-rig-1",
+        "butler-doll-1",
     ):
-        raise ValueError("仅支持 butler-png-1 或 butler-rig-1 角色包。")
+        raise ValueError("仅支持 butler-png-1、butler-rig-1 或 butler-doll-1 角色包。")
     name, layers = manifest.get("name"), manifest.get("layers")
     if not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 32:
         raise ValueError("请提供 1 至 32 个字符的角色名。")
-    if manifest["format"] == "butler-rig-1":
+    if manifest["format"] != "butler-png-1":
         atlas = _layer(path, manifest.get("atlas"), 1)
         return read_rig(name.strip(), atlas, manifest)
     if not isinstance(layers, dict) or not _REQUIRED <= layers.keys():
@@ -134,7 +135,7 @@ def _read_model(path: Path) -> Model | Rig:
     return Model(name.strip(), images)
 
 
-def read_model(path: str | Path) -> Model | Rig:
+def read_model(path: str | Path) -> Model | Atlas:
     try:
         return _read_model(Path(path))
     except (OSError, RuntimeError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
