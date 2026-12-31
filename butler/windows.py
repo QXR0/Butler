@@ -256,8 +256,7 @@ class _Reader:
         protected = self.auto.CreatePropertyCondition(self.ui.UIA_IsPasswordPropertyId, True)
         _check(not element.FindFirst(self.ui.TreeScope_Subtree, protected), "sensitive")
 
-    def check_page(self):
-        """Reject whole-window reads on protected inputs or missing accessible content."""
+    def _check_inputs(self):
         condition = self.auto.CreatePropertyCondition
         ui = self.ui
         self._check_passwords(self.root)
@@ -268,6 +267,12 @@ class _Reader:
         _check(edits and edits.Length <= 64)
         for i in range(edits.Length):
             self._inside(edits.GetElement(i))
+
+    def check_page(self):
+        """Require a verified content element before capturing any pixels."""
+        self._check_inputs()
+        condition = self.auto.CreatePropertyCondition
+        ui = self.ui
         # The system menu in a standard title bar can itself report content.
         content = self.auto.CreateAndCondition(
             condition(ui.UIA_IsContentElementPropertyId, True),
@@ -339,7 +344,9 @@ class _Reader:
         return result
 
     def read_page(self):
-        self.check_page()
+        # Some browsers expose a foreign system pane before their document.
+        # Verify the actual text provider, not an unrelated first content item.
+        self._check_inputs()
         ui = self.ui
         condition = self.auto.CreatePropertyCondition
         for role in (ui.UIA_DocumentControlTypeId, ui.UIA_EditControlTypeId):
