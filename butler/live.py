@@ -9,6 +9,7 @@ from contextlib import suppress
 import pyaudio
 from loguru import logger
 from pipecat.frames.frames import (
+    FunctionCallResultFrame,
     InputAudioRawFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
@@ -26,9 +27,12 @@ from pipecat.services.google.gemini_live.llm import (
     GeminiModalities,
 )
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from pipecat.utils.types import NOT_GIVEN
 from pipecat.workers.runner import WorkerRunner
 
+from .animation import Playout
 from .live_audio import DEVICE_ERROR, CaptureGate, Microphone, Speaker, list_devices
+from .screen import INSTRUCTIONS, TOOLS, ScreenShare, declarations
 
 __all__ = ["LiveCall", "LiveError", "list_devices"]
 
@@ -69,19 +73,25 @@ class _Gemini(GeminiLiveLLMService):
         super().__init__(
             api_key=call.api_key,
             start_video_paused=True,
+            tools=declarations(call.model),
             inference_on_context_initialization=False,
             settings=self.Settings(
                 model=call.model,
+                voice=call.gemini_voice or NOT_GIVEN,
                 modalities=GeminiModalities.AUDIO,
                 language="zh-Hans",
                 system_instruction=(
                     "你正在和用户进行语音通话。默认用自然、简洁的普通话回答。"
-                    "根据对话的情绪调整语气、节奏和停顿。被打断时先听用户说完。"
+                    "根据对话的情绪调整语气、节奏和停顿。被打断时先听用户说完。" + INSTRUCTIONS
                 ),
                 context_window_compression=ContextWindowCompressionParams(enabled=True),
             ),
         )
         self.call = call
+        for name in TOOLS:
+            self.register_function(name, call.screen.handle, cancel_on_interruption=True)
+        # Explicitly refuse unadvertised calls without forwarding their arguments.
+        self.register_function(None, call.screen.handle, cancel_on_interruption=True)
         self._turn = 0
         self._discard = False
         self._recovering = False
@@ -116,6 +126,8 @@ class _Gemini(GeminiLiveLLMService):
         await super()._handle_session_ready(session)
         self._discard = False
         self.call._session_ready = self._ready_for_realtime_input
+        if self.call._session_ready and not self.call.stopped.is_set():
+            self.call.screen.connect(session)
         self.call._update_connection()
 
     async def _handle_connection_lost(self, error):
@@ -123,6 +135,7 @@ class _Gemini(GeminiLiveLLMService):
             return
         self._recovering = True
         try:
+            self.call.screen.disconnect()
             self._ready_for_realtime_input = False
             self.call._session_ready = False
             self.call._update_connection()
@@ -161,8 +174,18 @@ class _Gemini(GeminiLiveLLMService):
     async def _handle_server_message(self, message):
         if self.call.stopped.is_set() or self._recovering:
             return
+        if message.tool_call_cancellation:
+            for call_id in message.tool_call_cancellation.ids or []:
+                self.call.screen.cancel(call_id)
+        if message.tool_call:
+            message.tool_call.function_calls = [
+                fn
+                for fn in message.tool_call.function_calls or []
+                if self.call.screen.reserve(fn.id)
+            ]
         content = message.server_content
         if content and content.interrupted:
+            self.call.screen.guidance.clear()
             self._discard = True
         if content and self._discard:
             # The interrupted turn ends with turn_complete. A trailing model
@@ -170,9 +193,24 @@ class _Gemini(GeminiLiveLLMService):
             content.model_turn = None
         await super()._handle_server_message(message)
         if content and content.turn_complete:
+            self.call.screen.guidance.evidence = None
             self._discard = False
 
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, FunctionCallResultFrame):
+            # Deliver through Pipecat's SDK adapter once. Keep shared text out
+            # of both audio branches and reject results from expired calls.
+            if direction == FrameDirection.DOWNSTREAM and self.call.screen.filter_result(frame):
+                try:
+                    if await self.call.screen.send_image(frame):
+                        self._completed_tool_calls.add(frame.tool_call_id)
+                        return
+                except Exception as error:
+                    # An ambiguous send must not be replayed on a new connection.
+                    await self._handle_send_error(error)
+                    return
+                await self._handle_function_call_result(frame)
+            return
         if isinstance(frame, InputAudioRawFrame):
             # Gemini already received it. Only model audio belongs downstream.
             return
@@ -204,11 +242,16 @@ class LiveCall:
         processor: FrameProcessor,
         on_connected: Callable[[], None],
         on_status: Callable[[str], None],
+        gemini_voice: str = "",
+        on_screen: Callable = lambda *_: None,
     ):
         self.api_key, self.model = api_key, model
+        self.gemini_voice = gemini_voice.strip()
         self.input_id, self.output_id = input_id, output_id
         self.processor = processor
         self.on_connected, self.on_status = on_connected, on_status
+        self.screen = ScreenShare(on_screen)
+        self.playout = Playout()
         self.stopped = asyncio.Event()
         self._gate = CaptureGate()
         self._muted = False
@@ -230,6 +273,7 @@ class LiveCall:
 
     def set_muted(self, muted: bool):
         self._muted = muted
+        self.screen.mute(muted)
         self._gate.enable(self._connected and not muted and not self.stopped.is_set())
 
     def _fail(self, message: str):
@@ -239,6 +283,8 @@ class LiveCall:
 
     def _request_stop(self):
         self.stopped.set()
+        self.playout.reset()
+        self.screen.disconnect()
         self._gate.enable(False)
 
     async def stop(self):
@@ -246,6 +292,7 @@ class LiveCall:
 
     async def _watch(self, worker, microphone, speaker):
         while not self.stopped.is_set():
+            self.screen.check_window()
             if not self._connected and time.monotonic() > self._deadline:
                 self._fail(NETWORK_ERROR)
                 break
@@ -274,7 +321,7 @@ class LiveCall:
             output_device_index=self.output_id,
         )
         microphone = Microphone(audio, params, self._gate, self.stopped)
-        speaker = Speaker(audio, params, self.stopped)
+        speaker = Speaker(audio, params, self.stopped, self.playout)
         worker = PipelineWorker(
             Pipeline([microphone, gemini, self.processor, speaker]),
             enable_rtvi=False,
@@ -326,6 +373,7 @@ class LiveCall:
                 try:
                     await self._run_pipeline(audio, gemini)
                 finally:
+                    self.screen.disconnect()
                     self._gate.enable(False)
                     with suppress(Exception):
                         await gemini._client.aio.aclose()

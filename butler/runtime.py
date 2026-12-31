@@ -22,6 +22,7 @@ class Runtime:
         self._session: asyncio.Task | None = None
         self._discovery: asyncio.Task | None = None
         self._ending = False
+        self._guides_enabled = True
         self._playback = self._new_playback()
 
     def _new_playback(self) -> Playback:
@@ -67,6 +68,29 @@ class Runtime:
         if not self._ending:
             await self._playback.select(model_id)
 
+    async def guides(self, enabled: bool) -> None:
+        self._guides_enabled = enabled
+        if self._call:
+            self._call.screen.guidance.enabled = enabled
+            if not enabled:
+                await self.clear_guide()
+
+    async def clear_guide(self) -> None:
+        if self._call:
+            self._call.screen.guidance.clear()
+
+    async def windows(self) -> None:
+        if self._call and not self._ending:
+            self._call.screen.pick()
+
+    async def dismiss_picker(self) -> None:
+        if self._call:
+            self._call.screen.dismiss_picker()
+
+    async def share(self, token: str) -> None:
+        if self._call and not self._ending:
+            self._call.screen.share(token)
+
     async def start(self, input_id: int, output_id: int) -> None:
         if self._session or self._ending:
             return
@@ -102,12 +126,16 @@ class Runtime:
             self._call = LiveCall(
                 api_key=self._settings.api_key,
                 model=self._settings.model,
+                gemini_voice=self._settings.gemini_voice,
                 input_id=input_id,
                 output_id=output_id,
                 processor=playback,
                 on_connected=connected,
                 on_status=reconnecting,
+                on_screen=self.emit,
             )
+            self.emit("playout", self._call.playout)
+            self._call.screen.guidance.enabled = self._guides_enabled
             await self._call.run()
             if not self._ending:
                 reason = "通话已断开，请检查网络并重试。"
@@ -145,16 +173,16 @@ class Runtime:
             self._ending = True
             self.emit("call", "ending")
             if self._call:
-                call = self._call
-                call.set_muted(True)
+                # Close the mic gate and revoke all tool IDs before yielding.
+                await self._call.stop()
                 with suppress(Exception):
                     async with asyncio.timeout(6):
-                        await asyncio.gather(call.stop(), self._playback.close())
+                        await self._playback.close()
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(session, timeout=5)
 
     async def shutdown(self) -> None:
+        await self.hangup()
         if self._discovery:
             self._discovery.cancel()
             await asyncio.gather(self._discovery, return_exceptions=True)
-        await self.hangup()

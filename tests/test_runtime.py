@@ -51,6 +51,17 @@ async def app(service, monkeypatch, tmp_path):
         await harness.runtime.shutdown()
 
 
+async def test_requested_gemini_voice_reaches_live_setup(app, service, monkeypatch):
+    settings = Settings("fake-secret", voice_url=service.url, gemini_voice="Aoede")
+    monkeypatch.setattr(Settings, "load", lambda: settings)
+    await app.runtime.refresh()
+    await app.runtime.start(0, 1)
+    await app.expect("call", "connected")
+    (setup,) = app.wire.setups
+    speech = setup["generationConfig"]["speechConfig"]
+    assert speech["voice_config"]["prebuilt_voice_config"]["voice_name"] == "Aoede"
+
+
 async def test_redial_interrupt_and_reconnect_hangup(app, tmp_path):
     await app.runtime.start(0, 1)
     await app.runtime.start(0, 1)
@@ -131,6 +142,18 @@ async def test_hangup_during_gemini_setup_closes_streams_and_never_sends_input(a
     assert app.audio.terminated and all(s["closed"] for s in app.audio.opened)
     assert app.wire.sent.empty()
     assert app.wire.closed == 1
+
+
+def test_gemini_voice_override_is_optional(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    monkeypatch.delenv("BUTLER_GEMINI_VOICE", raising=False)
+    assert Settings.load(path).gemini_voice == ""
+    path.write_text("BUTLER_GEMINI_VOICE=   ", encoding="utf-8")
+    assert Settings.load(path).gemini_voice == ""
+    path.write_text("BUTLER_GEMINI_VOICE=Leda", encoding="utf-8")
+    assert Settings.load(path).gemini_voice == "Leda"
+    monkeypatch.setenv("BUTLER_GEMINI_VOICE", " Aoede ")
+    assert Settings.load(path).gemini_voice == "Aoede"
 
 
 def test_reloading_env_keeps_secrets_local(tmp_path: Path, monkeypatch):

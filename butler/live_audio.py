@@ -5,8 +5,10 @@ import time
 from contextlib import suppress
 
 import pyaudio
-from pipecat.frames.frames import InputAudioRawFrame, InterruptionFrame
+from pipecat.frames.frames import InputAudioRawFrame, InterruptionFrame, OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioInputTransport, LocalAudioOutputTransport
+
+from .animation import Playout
 
 DEVICE_ERROR = "音频设备不可用。请检查麦克风权限、耳机连接，刷新后选择支持的设备（建议 MME）。"
 
@@ -97,23 +99,44 @@ class Microphone(LocalAudioInputTransport):
 
 
 class Speaker(LocalAudioOutputTransport):
-    def __init__(self, audio, params, stopped: asyncio.Event):
+    def __init__(self, audio, params, stopped: asyncio.Event, playout: Playout):
         super().__init__(audio, params)
         # In 1.19 the default input queue gives InterruptionFrame priority over
         # audio that it has not forwarded to the (flushable) playout queue yet.
         self._enable_direct_mode = True
         self.stopped = stopped
+        self.playout = playout
+        self._latency = 0.0
+
+    async def setup(self, setup):
+        await super().setup(setup)
+        with suppress(AttributeError, OSError, ValueError):
+            self._latency = self._out_stream.get_output_latency()
 
     async def write_frame(self, frame):
         if self.stopped.is_set():
             return False
         try:
-            return await super().write_frame(frame)
+            generation, started = self.playout.generation, time.monotonic()
+            written = await super().write_frame(frame)
+            if written and not self.stopped.is_set() and isinstance(frame, OutputAudioRawFrame):
+                self.playout.written(
+                    generation,
+                    frame.audio,
+                    frame.sample_rate,
+                    started,
+                    time.monotonic(),
+                    self._latency,
+                )
+            return written
         except (OSError, ValueError) as error:
+            self.playout.reset()
             await self.push_error(DEVICE_ERROR, exception=error, force_treat_as_permanent=True)
             return False
 
     async def process_frame(self, frame, direction):
+        if isinstance(frame, InterruptionFrame):
+            self.playout.reset()
         await super().process_frame(frame, direction)
         if isinstance(frame, InterruptionFrame):
             # Discard the old rate converter's filter tail for converted audio.

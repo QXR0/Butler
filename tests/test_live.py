@@ -78,7 +78,9 @@ async def test_real_sdk_handshake_and_muting(rig):
         (setup,) = rig.wire.setups
         assert setup["model"] == "models/gemini-live-1"
         assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
-        assert setup["generationConfig"]["speechConfig"]["language_code"] == "zh-Hans"
+        speech = setup["generationConfig"]["speechConfig"]
+        assert speech["language_code"] == "zh-Hans"
+        assert speech["voice_config"]["prebuilt_voice_config"]["voice_name"] == "Charon"
         assert setup["contextWindowCompression"] == {"sliding_window": {}}
         assert "sessionResumption" in setup
         assert "inputAudioTranscription" not in setup

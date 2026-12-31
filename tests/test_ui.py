@@ -155,3 +155,135 @@ def test_close_requests_release_even_before_a_call(ready, state):
     ready.set_call(state)
     ready.close()
     assert requests == [True]
+
+
+def test_window_access_requires_a_connected_call_selection_and_confirmation(ready):
+    events = []
+    ready.windows_requested.connect(lambda: events.append("list"))
+    ready.share_requested.connect(events.append)
+    dialog = ready.window_dialog
+    ready.refresh.click()
+    ready.choose_window.click()
+    ready.start.click()
+    ready.choose_window.click()
+    ready.set_call("connected")
+    assert not events and not ready.stop_share.isVisible()
+    ready.choose_window.click()
+    assert events == ["list"] and not dialog.confirm.isEnabled()
+    disclosure = dialog.findChild(QLabel, "disclosure").text()
+    for term in ("选中文字", "控件", "页面文本", "截图", "Gemini 云端", "无法撤回"):
+        assert term in disclosure
+    ready.set_windows([("token-a", "窗口一"), ("token-b", "窗口二")])
+    assert not dialog.confirm.isEnabled()
+    dialog.windows.setCurrentRow(1)
+    assert dialog.confirm.isEnabled()
+    dialog.cancel.click()
+    assert dialog.windows.count() == 0
+    assert events == ["list"] and ready.mute.isEnabled() and ready.hangup.isEnabled()
+
+    ready.choose_window.click()
+    ready.set_windows([], "未找到目标")
+    assert "未找到" in dialog.hint.text() and not dialog.confirm.isEnabled()
+    dialog.refresh.click()
+    ready.set_windows([("new-a", "窗口一"), ("new-b", "窗口二")])
+    dialog.windows.setCurrentRow(1)
+    dialog.confirm.click()
+    assert events == ["list", "list", "list", "new-b"]
+    assert not dialog.isVisible() and dialog.windows.count() == 0
+    assert "窗口二" not in ready.share_notice.text()
+    ready.set_shared("窗口二")
+    assert "窗口二" in ready.share_notice.text() and ready.stop_share.isVisible()
+
+
+def test_switch_window_mute_and_stop_while_muted(ready):
+    requests = []
+    ready.share_requested.connect(requests.append)
+    ready.set_call("connected")
+    ready.set_shared("旧窗口")
+    ready.choose_window.click()
+    ready.set_windows([("next", "新窗口")])
+    dialog = ready.window_dialog
+    dialog.windows.setCurrentRow(0)
+    assert "旧窗口" in ready.share_notice.text()
+    dialog.confirm.click()
+    assert requests == ["next"]
+    ready.set_shared("新窗口")
+    assert "新窗口" in ready.share_notice.text()
+    ready.choose_window.click()
+    ready.set_muted(True)
+    ready.set_windows([("late", "迟到列表")])
+    assert not dialog.isVisible() and not dialog.windows.count()
+    assert not ready.choose_window.isEnabled() and "暂停" in ready.share_notice.text()
+    ready.set_muted(False)
+    assert "新窗口" in ready.share_notice.text() and requests == ["next"]
+    ready.set_muted(True)
+    ready.stop_share.click()
+    assert requests == ["next", ""]
+    ready.set_shared("")
+    ready.set_muted(False)
+    assert not ready.stop_share.isVisible() and "新窗口" not in ready.share_notice.text()
+
+
+def test_stop_remains_available_while_waiting_for_the_grant(ready):
+    requests = []
+    ready.share_requested.connect(requests.append)
+    ready.set_call("connected")
+    ready.choose_window.click()
+    ready.set_windows([("id", "目标窗口")])
+    ready.window_dialog.windows.setCurrentRow(0)
+    ready.window_dialog.confirm.click()
+    ready.stop_share.click()
+    ready.set_shared("目标窗口")
+    assert requests == ["id", ""] and "目标窗口" not in ready.share_notice.text()
+    ready.set_shared("")
+    assert ready.choose_window.isEnabled() and not ready.stop_share.isVisible()
+
+
+def test_target_loss_closes_change_dialog_and_keeps_call_controls(ready):
+    ready.set_call("connected")
+    ready.set_shared("已关闭的窗口")
+    ready.choose_window.click()
+    ready.set_shared("", "窗口不可用，请重新选择。")
+    ready.set_windows([("late", "迟到列表")])
+    assert "不可用" in ready.share_notice.text()
+    assert not ready.window_dialog.isVisible() and not ready.window_dialog.windows.count()
+    assert ready.choose_window.isEnabled() and ready.mute.isEnabled() and ready.hangup.isEnabled()
+
+
+@pytest.mark.parametrize("state", ["reconnecting", "ending", "idle", "error"])
+def test_call_transition_drops_picker_and_previous_grant(ready, state):
+    ready.set_call("connected")
+    ready.set_shared("旧窗口")
+    ready.choose_window.click()
+    ready.set_windows([("token", "新窗口")])
+    dialog = ready.window_dialog
+    dialog.windows.setCurrentRow(0)
+    ready.set_call(state)
+    ready.set_shared("旧窗口")
+    ready.set_windows([("late", "迟到列表")])
+    ready.set_call("connected")
+    assert not dialog.isVisible() and not dialog.windows.count()
+    assert not ready.stop_share.isVisible()
+    assert "旧窗口" not in ready.share_notice.text()
+    assert ready.choose_window.isEnabled()
+
+
+def test_long_window_titles_are_plain_text_and_do_not_expand_the_layout(app, ready):
+    title = '<img src="example">' + "超长标题" * 300
+    ready.resize(742, 510)
+    ready.set_call("connected")
+    original_width = ready.width()
+    ready.choose_window.click()
+    ready.set_windows([("id", title)])
+    dialog = ready.window_dialog
+    assert "<img" not in dialog.windows.item(0).toolTip()
+    dialog.cancel.click()
+    ready.set_shared(title)
+    ready.set_voice("error", "1")
+    app.processEvents()
+    assert ready.share_notice.textFormat() == Qt.TextFormat.PlainText
+    assert "<img" not in ready.share_notice.toolTip()
+    assert title in ready.share_notice.accessibleName()
+    assert title not in ready.share_notice.text()
+    assert ready.width() == original_width
+    assert ready.stop_share.isVisible() and ready.hangup.isEnabled() and ready.retry.isEnabled()

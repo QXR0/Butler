@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
 _PATHS = {
     "brand": "M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4",
     "refresh": ("M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 16 1M20 15A8.5 8.5 0 0 1 4 14"),
+    "window": "M3 4h18v16H3zM3 9h18M6 6.5h1m2 0h1",
     "headphones": (
         "M3 15v-3a9 9 0 0 1 18 0v3M3 14h4v7H5a2 2 0 0 1-2-2zM21 14h-4v7h2a2 2 0 0 0 2-2z"
     ),
