@@ -18,6 +18,9 @@ class Window:
     created: int = 0
 
 
+type Bounds = tuple[int, int, int, int]
+
+
 # No desktop queries or COM initialisation on import. Use private DLL wrappers so
 # that another component changing ctypes signatures cannot truncate a handle.
 if os.name == "nt":
@@ -112,6 +115,19 @@ def valid(window: Window) -> bool:
         return False
 
 
+def frame_bounds(window: Window) -> Bounds | None:
+    """Physical pixels, right and bottom exclusive, without invisible resize borders."""
+    rect = w.RECT()
+    if (
+        valid(window)
+        and not _dwm.DwmGetWindowAttribute(window.hwnd, 9, byref(rect), sizeof(rect))
+        and rect.left < rect.right
+        and rect.top < rect.bottom
+    ):
+        return rect.left, rect.top, rect.right, rect.bottom
+    return None
+
+
 def list_windows() -> list[Window]:
     """Only called on explicit picker requests. Captions stay local."""
     if not _unlocked():
@@ -162,12 +178,26 @@ def _read_ranges(ranges, limit: int, empty: str) -> dict:
     return {"status": "ok", "text": text[:limit], "truncated": len(text) > limit or count > 32}
 
 
+def _check_hit(hwnd, point):
+    hit = _user.WindowFromPhysicalPoint(point)
+    _check(hit and _user.GetAncestor(hit, 2) == hwnd, "outside_window")
+
+
 def _pointer(hwnd):
     point = w.POINT()
     _check(_user.GetPhysicalCursorPos(byref(point)))
-    hit = _user.WindowFromPhysicalPoint(point)
-    _check(hit and _user.GetAncestor(hit, 2) == hwnd, "outside_window")
+    _check_hit(hwnd, point)
     return point
+
+
+def pointer_position(window: Window) -> tuple[int, int] | None:
+    try:
+        if valid(window):
+            point = _pointer(window.hwnd)
+            return point.x, point.y
+    except (_Refused, OSError):
+        pass
+    return None
 
 
 def _automation():
@@ -259,6 +289,28 @@ class _Reader:
         _check(self.auto.CompareElements(element, current), "pointer_moved")
         return info
 
+    def locate_control(self, label: str) -> dict:
+        frame = frame_bounds(self.window)
+        _check(frame)
+        self._check_passwords(self.root)
+        named = self.auto.CreatePropertyCondition(self.ui.UIA_NamePropertyId, label)
+        matches = self.root.FindAll(self.ui.TreeScope_Descendants, self._visible(named))
+        _check(matches and matches.Length, "not_found")
+        _check(matches.Length == 1, "ambiguous")
+        element = matches.GetElement(0)
+        self._inside(element)
+        _check(not element.CurrentIsOffscreen and element.CurrentName == label, "not_found")
+        rect = element.CurrentBoundingRectangle
+        left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+        _check(
+            frame[0] <= left < right <= frame[2] and frame[1] <= top < bottom <= frame[3],
+            "outside_window",
+        )
+        _check_hit(self.window.hwnd, w.POINT((left + right) // 2, (top + bottom) // 2))
+        self._inside(element)
+        _check(frame_bounds(self.window) == frame, "window_changed")
+        return {"status": "ok", "bounds": (left, top, right, bottom)}
+
     def _pattern(self, element):
         pattern = element.GetCurrentPattern(self.ui.UIA_TextPatternId)
         _check(pattern)
@@ -307,10 +359,21 @@ class _Reader:
             return result
 
 
-def read(window: Window, name: str) -> dict:
+def read(window: Window, name: str, label: str = "") -> dict:
     try:
-        _check(name in ("inspect_pointer", "get_selection", "read_page") and valid(window))
-        result = getattr(_Reader(window), name)()
+        _check(valid(window))
+        if name == "locate_control":
+            _check(
+                isinstance(label, str)
+                and 0 < len(label) <= 160
+                and label.strip()
+                and label.isprintable(),
+                "invalid_request",
+            )
+            result = _Reader(window).locate_control(label)
+        else:
+            _check(name in ("inspect_pointer", "get_selection", "read_page"))
+            result = getattr(_Reader(window), name)()
         _check(valid(window))
         return result
     except _Refused as refused:

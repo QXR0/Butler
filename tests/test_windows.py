@@ -65,6 +65,7 @@ def desktop(monkeypatch):
         UIA_MenuItemControlTypeId=11,
         UIA_IsOffscreenPropertyId=12,
         UIA_IsTextPatternAvailablePropertyId=13,
+        UIA_NamePropertyId=14,
     )
     user = NS(
         GetPhysicalCursorPos=lambda p: True,
@@ -109,6 +110,76 @@ def desktop(monkeypatch):
     monkeypatch.setattr(win, "_identity", lambda _: IDENTITY)
     monkeypatch.setattr(win, "_automation", lambda: (ui, auto))
     return NS(user=user, auto=auto, child=child, root=root, pattern=pattern)
+
+
+@pytest.fixture
+def control(desktop, monkeypatch):
+    def frame(hwnd, attribute, output, size):
+        assert hwnd == WINDOW.hwnd and attribute == 9
+        output._obj.left = -1100
+        output._obj.top = -500
+        output._obj.right = -100
+        output._obj.bottom = 150
+        return 0
+
+    monkeypatch.setattr(win, "_dwm", NS(DwmGetWindowAttribute=frame), raising=False)
+    desktop.child.CurrentBoundingRectangle = NS(left=-1050, top=-300, right=-980, bottom=-245)
+    return desktop
+
+
+def test_frame_bounds_are_physical_and_rechecked(control, monkeypatch):
+    assert win.frame_bounds(WINDOW) == (-1100, -500, -100, 150)
+    monkeypatch.setattr(win, "_identity", lambda _: None)
+    assert win.frame_bounds(WINDOW) is None
+    assert win.pointer_position(WINDOW) is None
+
+
+def test_locate_control_uses_exact_visible_uia_name_and_physical_rect(control):
+    control.root.FindAll = Mock(return_value=array(control.child))
+    assert win.read(WINDOW, "locate_control", "播放") == {
+        "status": "ok",
+        "bounds": (-1050, -300, -980, -245),
+    }
+    control.root.FindAll.assert_called_once_with(8, ((14, "播放"), (12, False)))
+    assert win.read(WINDOW, "locate_control", "播") == {"status": "not_found"}
+
+
+@pytest.mark.parametrize("name", ["", " ", "\n播放", "A" * 161, 3])
+def test_invalid_control_name_rejected_before_uia(control, name, monkeypatch):
+    automation = Mock()
+    monkeypatch.setattr(win, "_automation", automation)
+    assert win.read(WINDOW, "locate_control", name) == {"status": "invalid_request"}
+    automation.assert_not_called()
+
+
+@pytest.mark.parametrize("count,status", [(0, "not_found"), (2, "ambiguous")])
+def test_reject_missing_or_duplicate_controls(control, count, status):
+    control.root.FindAll = lambda *_: array(*([control.child] * count))
+    assert win.read(WINDOW, "locate_control", "播放") == {"status": status}
+
+
+@pytest.mark.parametrize(
+    "field,value,status",
+    [
+        ("CurrentProcessId", 15, "outside_window"),
+        ("CurrentIsPassword", True, "sensitive"),
+        ("CurrentIsOffscreen", True, "not_found"),
+        ("CurrentBoundingRectangle", NS(left=-620, top=0, right=10, bottom=50), "outside_window"),
+        ("CurrentBoundingRectangle", NS(left=-620, top=0, right=-620, bottom=50), "outside_window"),
+    ],
+)
+def test_locate_rejects_unverifiable_target(control, field, value, status):
+    setattr(control.child, field, value)
+    assert win.read(WINDOW, "locate_control", "播放") == {"status": status}
+
+
+def test_locate_blocks_occluded_control_and_moving_frame(control, monkeypatch):
+    control.user.WindowFromPhysicalPoint = lambda _: 99
+    assert win.read(WINDOW, "locate_control", "播放") == {"status": "outside_window"}
+    assert win.pointer_position(WINDOW) is None
+    control.user.WindowFromPhysicalPoint = lambda _: WINDOW.hwnd
+    monkeypatch.setattr(win, "frame_bounds", Mock(side_effect=[win.frame_bounds(WINDOW), None]))
+    assert win.read(WINDOW, "locate_control", "播放") == {"status": "window_changed"}
 
 
 def test_pointer_only_returns_minimal_fields(desktop):

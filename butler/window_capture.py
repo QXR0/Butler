@@ -2,9 +2,45 @@
 
 from functools import cache
 from io import BytesIO
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 
-from PIL import Image
+from .windows import Bounds
+
+type Size = tuple[int, int]
+ZOOM_SIZE = (960, 640)
+
+
+class WindowImage(bytes):
+    """JPEG with local coordinate provenance. Only the bytes go to the model."""
+
+    def __new__(
+        cls, data: bytes, bounds: Bounds, crop: Bounds, encoded_size: Size
+    ) -> "WindowImage":
+        if any(type(v) is not int for v in (*bounds, *crop, *encoded_size)):
+            raise ValueError("invalid image geometry")
+        x, y, right, bottom = bounds
+        width, height = right - x, bottom - y
+        x1, y1, x2, y2 = crop
+        w, h = encoded_size
+        if not (
+            0 <= x1 < x2 <= width
+            and 0 <= y1 < y2 <= height
+            and 0 < w <= min(1600, x2 - x1)
+            and 0 < h <= min(1600, y2 - y1)
+            and data.startswith(b"\xff\xd8")
+            and data.endswith(b"\xff\xd9")
+        ):
+            raise ValueError("invalid window image")
+        image = super().__new__(cls, data)
+        image.full_size = (width, height)
+        image.crop = crop
+        image.bounds = bounds
+        image.encoded_size = encoded_size
+        image.timings_ms: dict[str, float] = {}
+        return image
+
+    def __repr__(self):
+        return f"<WindowImage {self.encoded_size}>"
 
 
 @cache
@@ -16,11 +52,12 @@ def _capture_library():
     return WinDLL("GraphicsCapture.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
 
 
-def capture_jpeg(hwnd: int) -> bytes:
+def capture_jpeg(hwnd: int, bounds: Bounds, pointer: Size | None = None) -> WindowImage:
     """Run only in the isolated observation worker, never on the audio or UI thread."""
     if hwnd <= 0:
         raise ValueError("invalid window")
 
+    start = perf_counter()
     from winrt.runtime import ApartmentType, init_apartment, uninit_apartment
 
     _capture_library()
@@ -29,7 +66,13 @@ def capture_jpeg(hwnd: int) -> bytes:
         size, pixels = _snapshot(hwnd)
     finally:
         uninit_apartment()
-    return _jpeg(size, pixels)
+    captured = perf_counter()
+    result = _jpeg(size, pixels, bounds, pointer)
+    result.timings_ms.update(
+        capture=round((captured - start) * 1000, 2),
+        encode=round((perf_counter() - captured) * 1000, 2),
+    )
+    return result
 
 
 def _snapshot(hwnd):
@@ -89,13 +132,46 @@ def _first_frame(pool, size, deadline):
             copy.close()
 
 
-def _jpeg(size, pixels):
-    with Image.frombytes("RGBA", size, pixels, "raw", "BGRA") as image:
-        image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-        with Image.new("RGB", image.size) as rgb, BytesIO() as output:
-            # Never expose RGB hidden by transparent pixels.
-            rgb.paste(image, mask=image.getchannel("A"))
-            if not rgb.getbbox():
-                raise ValueError("empty or protected frame")
+def _crop(bounds: Bounds, pointer: Size | None) -> Bounds:
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    if pointer is None:
+        return 0, 0, width, height
+    x, y = pointer
+    if not (left <= x < right and top <= y < bottom):
+        raise ValueError("pointer outside capture")
+    w, h = min(width, ZOOM_SIZE[0]), min(height, ZOOM_SIZE[1])
+    x1 = max(0, min(x - left - w // 2, width - w))
+    y1 = max(0, min(y - top - h // 2, height - h))
+    return x1, y1, x1 + w, y1 + h
+
+
+def _jpeg(size: Size, pixels, bounds: Bounds, pointer: Size | None = None) -> WindowImage:
+    from PIL import Image
+
+    if size != (bounds[2] - bounds[0], bounds[3] - bounds[1]):
+        raise ValueError("window frame changed")
+    crop = _crop(bounds, pointer)
+    x1, y1, x2, y2 = crop
+    if crop != (0, 0, *size):
+        # Cut before decoding/resizing. Samples outside the crop cannot bleed in.
+        source = memoryview(pixels)
+        pixels = b"".join(
+            source[4 * (y * size[0] + x1) : 4 * (y * size[0] + x2)] for y in range(y1, y2)
+        )
+        size = x2 - x1, y2 - y1
+    with (
+        Image.frombytes("RGBA", size, pixels, "raw", "BGRA") as image,
+        Image.new("RGB", size) as rgb,
+        BytesIO() as output,
+    ):
+        # Mask before resampling. No hidden RGB, and only three channels to resize.
+        rgb.paste(image, mask=image.getchannel("A"))
+        rgb.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        if not rgb.getbbox():
+            raise ValueError("empty or protected frame")
+        if pointer is None:
             rgb.save(output, format="JPEG", quality=85)
-            return output.getvalue()
+        else:
+            rgb.save(output, format="JPEG", quality=94, subsampling=0)
+        return WindowImage(output.getvalue(), bounds, crop, rgb.size)
