@@ -122,7 +122,8 @@ class Atlas:
     def draw(self, painter, pose: Pose):
         # Bilinear sampling alone loses thin strokes on small desktop windows.
         physical = painter.deviceTransform().mapRect(CANVAS).size().toSize()
-        if physical.height() > 720 or physical.isEmpty():
+        # Skip oversampling once either cutout is already close to source resolution.
+        if physical.height() * 2 >= min(1440, self.atlas.height()) or physical.isEmpty():
             self._paint(painter, pose)
             return
         size = physical * 2
@@ -325,10 +326,13 @@ class Doll(Atlas):
             eye.paint(p, self.atlas, pose)
             if pose.shy + pose.happy > 0.02:
                 cheek = QPointF(eye.iris.center().x(), eye.iris.bottom() + eye.iris.height() * 0.22)
-                blush = QRadialGradient(cheek, eye.iris.width() * 0.5)
+                radius = eye.iris.width() * 0.5
+                blush = QRadialGradient(cheek, radius)
                 blush.setColorAt(0, QColor(243, 66, 81, int(127 * pose.shy + 50 * pose.happy)))
                 blush.setColorAt(1, QColor(255, 124, 106, 0))
-                p.fillRect(self.head, blush)
+                p.fillRect(
+                    QRectF(cheek.x() - radius, cheek.y() - radius, 2 * radius, 2 * radius), blush
+                )
         self._accents(p, pose)
         if pose.mouth > 0.04:
             p.save()
@@ -357,10 +361,14 @@ class Doll(Atlas):
         p.save()
         p.setClipPath(self.front_body)
         p.drawImage(self.body, self.atlas, self.body)
+        self._head_transform(p, pose)
+        # Only the front torso can occlude the face. Limit the last pass
+        # to this intersection instead of drawing the whole head twice.
+        p.setClipPath(self.front_head, Qt.ClipOperation.IntersectClip)
+        p.drawImage(self.head, self.atlas, self.head)
         p.restore()
         self._head_transform(p, pose)
         p.setClipPath(self.front_head)
-        p.drawImage(self.head, self.atlas, self.head)
         self._features(p, face)
         p.restore()
 
