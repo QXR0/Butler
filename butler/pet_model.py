@@ -10,6 +10,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QImageReader
 
 from .pet_art import CANVAS, Pose
+from .pet_rig import Rig, read_rig
 
 _REQUIRED = {"base", "eyes", "blink", "closed", "open"}
 _OPTIONAL = {
@@ -70,7 +71,39 @@ class Model:
         painter.restore()
 
 
-def _read_model(path: Path) -> Model:
+def _layer(path: Path, value, count: int):
+    if (
+        not isinstance(value, str)
+        or Path(value).name != value
+        or not value.lower().endswith(".png")
+        or ":" in value
+        or os.path.isreserved(value)
+    ):
+        raise ValueError("图层必须是清单同目录内的 PNG 文件名。")
+    file = path.parent / value
+    if file.is_symlink() or not file.is_file() or file.stat().st_size > 8 * 1024**2:
+        raise ValueError("图层缺失、使用链接或超过 8 MiB。")
+    reader = QImageReader(str(file), b"PNG")
+    reader.setAutoDetectImageFormat(False)
+    size = reader.size()
+    if (
+        size.isEmpty()
+        or max(size.width(), size.height()) > 2048
+        or count * size.width() * size.height() > 16 * 1024**2
+    ):
+        raise ValueError("PNG 无效、长边超过 2048 或总像素超过 16 Mi。")
+    image = reader.read()
+    if image.isNull() or image.size() != size or not image.hasAlphaChannel():
+        raise ValueError("图层无法解码或缺少透明通道。")
+    layer = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    offset = 3 if sys.byteorder == "little" else 0
+    alpha = bytes(layer.constBits())[offset::4]
+    if alpha.count(0) == len(alpha) or alpha.count(255) == len(alpha):
+        raise ValueError("图层为空或完全不透明。")
+    return layer
+
+
+def _read_model(path: Path) -> Model | Rig:
     if path.drive.startswith("\\\\") or path.resolve().drive.startswith("\\\\"):
         raise ValueError("请选择本机磁盘上的角色包。")
     if path.is_dir():
@@ -80,54 +113,28 @@ def _read_model(path: Path) -> Model:
     if path.stat().st_size > 16 * 1024:
         raise ValueError("角色清单超过 16 KiB。")
     manifest = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(manifest, dict) or manifest.get("format") != "butler-png-1":
-        raise ValueError("仅支持 butler-png-1 角色包。")
+    if not isinstance(manifest, dict) or manifest.get("format") not in (
+        "butler-png-1",
+        "butler-rig-1",
+    ):
+        raise ValueError("仅支持 butler-png-1 或 butler-rig-1 角色包。")
     name, layers = manifest.get("name"), manifest.get("layers")
     if not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 32:
         raise ValueError("请提供 1 至 32 个字符的角色名。")
+    if manifest["format"] == "butler-rig-1":
+        atlas = _layer(path, manifest.get("atlas"), 1)
+        return read_rig(name.strip(), atlas, manifest)
     if not isinstance(layers, dict) or not _REQUIRED <= layers.keys():
         raise ValueError("缺少基本图层，请提供 base、eyes、blink、closed 和 open。")
     if layers.keys() - _REQUIRED - _OPTIONAL:
         raise ValueError("角色包包含未知图层。")
-    images = {}
-    canvas = None
-    for key, value in layers.items():
-        if (
-            not isinstance(value, str)
-            or Path(value).name != value
-            or not value.lower().endswith(".png")
-            or ":" in value
-            or os.path.isreserved(value)
-        ):
-            raise ValueError("图层必须是清单同目录内的 PNG 文件名。")
-        file = path.parent / value
-        if file.is_symlink() or not file.is_file() or file.stat().st_size > 8 * 1024**2:
-            raise ValueError("图层缺失、使用链接或超过 8 MiB。")
-        reader = QImageReader(str(file), b"PNG")
-        reader.setAutoDetectImageFormat(False)
-        size = reader.size()
-        if (
-            size.isEmpty()
-            or max(size.width(), size.height()) > 2048
-            or len(layers) * size.width() * size.height() > 16 * 1024**2
-        ):
-            raise ValueError("PNG 无效、长边超过 2048 或总像素超过 16 Mi。")
-        if canvas is not None and size != canvas:
-            raise ValueError("同一角色的所有图层必须使用相同画布尺寸。")
-        canvas = size
-        image = reader.read()
-        if image.isNull() or image.size() != size or not image.hasAlphaChannel():
-            raise ValueError("图层无法解码或缺少透明通道。")
-        layer = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
-        offset = 3 if sys.byteorder == "little" else 0
-        alpha = bytes(layer.constBits())[offset::4]
-        if alpha.count(0) == len(alpha) or alpha.count(255) == len(alpha):
-            raise ValueError("图层为空或完全不透明。")
-        images[key] = layer
+    images = {key: _layer(path, value, len(layers)) for key, value in layers.items()}
+    if any(image.size() != images["base"].size() for image in images.values()):
+        raise ValueError("同一角色的所有图层必须使用相同画布尺寸。")
     return Model(name.strip(), images)
 
 
-def read_model(path: str | Path) -> Model:
+def read_model(path: str | Path) -> Model | Rig:
     try:
         return _read_model(Path(path))
     except (OSError, RuntimeError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
@@ -143,4 +150,4 @@ if __name__ == "__main__":
         model = read_model(parser.parse_args().manifest)
     except ValueError as error:
         parser.exit(1, f"{error}\n")
-    print(f"校验通过，共 {len(model.layers)} 个图层。")
+    print("校验通过。")
