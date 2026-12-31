@@ -259,10 +259,20 @@ def test_visible_text_only_and_password_blocks_whole_window(desktop):
 
 
 def test_edit_fallback_rejects_address_bar(desktop):
-    desktop.root.FindFirst = Mock(side_effect=[None, desktop.child, None, None] * 2)
+    desktop.root.FindFirst = Mock(side_effect=[None, None, None] * 2)
     assert win.read(WINDOW, "read_page") == {"status": "no_text"}
     desktop.pattern.GetVisibleRanges = lambda: ranges("first\nsecond")
     assert win.read(WINDOW, "read_page")["scope"] == "edit"
+
+
+def test_foreign_pane_is_never_a_text_provider_or_capture_witness(desktop):
+    foreign = NS(CurrentProcessId=55)
+    desktop.root.FindFirst = Mock(
+        side_effect=[None, foreign, None, desktop.child, None, None, foreign]
+    )
+    assert not win.safe_for_capture(WINDOW)
+    assert win.read(WINDOW, "read_page")["scope"] == "document"
+    assert win.read(WINDOW, "read_page") == {"status": "outside_window"}
 
 
 def test_provider_failure_and_window_closure_discard_text(desktop, monkeypatch):

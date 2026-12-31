@@ -1,4 +1,4 @@
-"""Opt-in Windows UIA checks on a private test profile and a synthetic Qt editor."""
+"""Opt-in UIA checks. Leave focus on the synthetic editor until its selection is read."""
 
 import asyncio
 import ctypes
@@ -102,7 +102,7 @@ async def _browser():
                     await asyncio.sleep(0.1)
                 else:
                     pytest.fail("Could not verify a separate browser process")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.2)
             assert _owned_page(child.pid, marker) == target
             yield target
         finally:
@@ -110,6 +110,18 @@ async def _browser():
                 child.terminate()
             await child.wait()
             await asyncio.sleep(0.7)
+
+
+async def test_editor_reads_only_selected_number():
+    async with card("selection", "2789") as editor:
+        async with asyncio.timeout(6):
+            print(
+                "Synthetic editor foreground",
+                windows._user.GetForegroundWindow() == editor.window.hwnd,
+            )
+            selected = await observe(editor.window, "get_selection")
+            assert selected == {"status": "ok", "text": "2789", "truncated": False}
+    assert not windows.valid(editor.window)
 
 
 async def test_browser_page_and_control_scope():
@@ -124,11 +136,3 @@ async def test_browser_page_and_control_scope():
             duplicate = await observe(target, "locate_control", "Duplicate")
             assert duplicate["status"] == "ambiguous", duplicate["status"]
     assert not windows.valid(target)
-
-
-async def test_editor_reads_only_selected_number():
-    async with card("selection", "2789") as editor:
-        async with asyncio.timeout(6):
-            selected = await observe(editor.window, "get_selection")
-            assert selected == {"status": "ok", "text": "2789", "truncated": False}
-    assert not windows.valid(editor.window)

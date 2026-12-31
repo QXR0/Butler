@@ -20,7 +20,7 @@ LABEL = "导出"
 def _show():
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QCursor
-    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+    from PySide6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QWidget
 
     app = QApplication([])
     widget = QWidget()
@@ -29,10 +29,17 @@ def _show():
     widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
     widget.setStyleSheet("background: white")
     widget.resize(1040, 680)
+    editor = QPlainTextEdit("Synthetic editor\nline 2849", widget)
+    editor.setGeometry(370, 135, 300, 80)
     button = QPushButton(LABEL, widget)
     button.setGeometry(420, 290, 200, 100)
     button.setStyleSheet("background: #1460d8; color: white; border: none")
-    widget.move(QCursor.pos() - widget.rect().center())
+    cursor = QCursor.pos()
+    area = (app.screenAt(cursor) or app.primaryScreen()).availableGeometry()
+    position = cursor - widget.rect().center()
+    position.setX(max(area.left(), min(position.x(), area.right() - widget.width() + 1)))
+    position.setY(max(area.top(), min(position.y(), area.bottom() - widget.height() + 1)))
+    widget.move(position)
     widget.show()
     QTimer.singleShot(
         350,
@@ -71,6 +78,10 @@ async def test_localize_and_capture():
         bounds = windows.frame_bounds(target)
         assert bounds
         x, y, right, bottom = bounds
+        print(
+            "Pointer currently inside synthetic window",
+            windows.pointer_position(target) is not None,
+        )
         times = {}
         control = await observe(target, "locate_control", LABEL, timings_ms=times)
         assert control["status"] == "ok", control["status"]
@@ -92,6 +103,9 @@ async def test_localize_and_capture():
             y2 - y,
         )
         assert delta <= 2
+        page = await observe(target, "read_page")
+        assert page["status"] == "ok" and "line 2849" in page["text"]
+        print("Read multiline editor through UIA")
         for tool in ("zoom_pointer", "look_at_screen"):
             result = await observe(target, tool)
             assert isinstance(result, WindowImage), result
