@@ -109,7 +109,7 @@ def _mouth(p, pose):
 
 
 @dataclass
-class Rig:
+class Atlas:
     name: str
     atlas: QImage
     head: QRectF
@@ -117,13 +117,34 @@ class Rig:
     chin: QPointF
     neck: QPointF
     head_scale: float
+    _surface: QImage = field(default_factory=QImage, init=False)
+
+    def draw(self, painter, pose: Pose):
+        # Bilinear sampling alone loses thin strokes on small desktop windows.
+        physical = painter.deviceTransform().mapRect(CANVAS).size().toSize()
+        if physical.height() > 720 or physical.isEmpty():
+            self._paint(painter, pose)
+            return
+        size = physical * 2
+        if self._surface.size() != size:
+            self._surface = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+        self._surface.fill(Qt.GlobalColor.transparent)
+        with QPainter(self._surface) as stage:
+            stage.setRenderHint(QPainter.RenderHint.Antialiasing)
+            stage.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            stage.scale(size.width() / CANVAS.width(), size.height() / CANVAS.height())
+            self._paint(stage, pose)
+        painter.drawImage(CANVAS, self._surface)
+
+
+@dataclass
+class Rig(Atlas):
     eyes: QPointF
     eye_gap: float
     eye_width: float
     nose: QPointF
     mouth: QPointF
     eye_color: QColor
-    _surface: QImage = field(default_factory=QImage, init=False)
 
     def _face(self, p, pose):
         scale = self.eye_width / 60
@@ -147,23 +168,6 @@ class Rig:
         p.scale(scale, scale)
         _mouth(p, pose)
         p.restore()
-
-    def draw(self, painter, pose: Pose):
-        # Bilinear sampling alone loses thin strokes on small desktop windows.
-        physical = painter.deviceTransform().mapRect(CANVAS).size().toSize()
-        if physical.height() > 720 or physical.isEmpty():
-            self._paint(painter, pose)
-            return
-        size = physical * 2
-        if self._surface.size() != size:
-            self._surface = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
-        self._surface.fill(Qt.GlobalColor.transparent)
-        with QPainter(self._surface) as stage:
-            stage.setRenderHint(QPainter.RenderHint.Antialiasing)
-            stage.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            stage.scale(size.width() / CANVAS.width(), size.height() / CANVAS.height())
-            self._paint(stage, pose)
-        painter.drawImage(CANVAS, self._surface)
 
     def _paint(self, p, face):
         pose = face if face.motion else Pose()
@@ -203,7 +207,120 @@ class Rig:
         p.restore()
 
 
-def read_rig(name: str, atlas: QImage, data: dict) -> Rig:
+@dataclass
+class EyeMask:
+    iris: QRectF
+    eyelid: QPainterPath
+    tones: tuple[QColor, QColor]
+
+    def paint(self, p, atlas, pose):
+        # The original eye and lashes stay intact. Slightly offset an interior crop
+        # under the eyelid; no substitute eye artwork is generated.
+        p.save()
+        mask = QPainterPath()
+        mask.addEllipse(self.iris)
+        p.setClipPath(mask, Qt.ClipOperation.IntersectClip)
+        offset = QPointF(
+            -self.iris.width() * 0.067 * pose.gaze_x, -self.iris.height() * 0.023 * pose.gaze_y
+        )
+        p.drawImage(self.iris, atlas, self.iris.translated(offset))
+        p.restore()
+        if pose.blink < 0.025:
+            return
+        p.save()
+        p.setClipPath(self.eyelid, Qt.ClipOperation.IntersectClip)
+        rect = self.eyelid.boundingRect()
+        tones = QLinearGradient(rect.center().x(), rect.top(), rect.center().x(), rect.bottom())
+        tones.setColorAt(0, self.tones[0])
+        tones.setColorAt(0.85, self.tones[1])
+        y = rect.top() + pose.blink * rect.height() * 0.78
+        curve = rect.height() * (0.25 - 0.42 * pose.happy)
+        edge = QPainterPath(QPointF(rect.left(), y))
+        edge.quadTo(rect.center().x(), y + curve, rect.right(), y)
+        p.fillRect(rect, tones)
+        if pose.blink < 0.92:
+            opening = QPainterPath(edge)
+            opening.lineTo(rect.bottomRight())
+            opening.lineTo(rect.bottomLeft())
+            opening.closeSubpath()
+            p.save()
+            p.setClipPath(opening, Qt.ClipOperation.IntersectClip)
+            p.drawImage(rect, atlas, rect)
+            p.restore()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen("#3a1c23", rect.width() * 0.056))
+        p.drawPath(edge)
+        p.restore()
+
+
+@dataclass
+class Doll(Atlas):
+    stage: QRectF
+    front_head: QPainterPath
+    front_body: QPainterPath
+    eyes: tuple[EyeMask, EyeMask]
+    mouth: QPointF
+    mouth_width: float
+
+    def _head_transform(self, p, pose):
+        p.translate(self.neck)
+        p.rotate(pose.tilt * 0.8 + 2 * pose.shy - 0.6 * pose.mouth)
+        p.scale(self.head_scale, self.head_scale)
+        p.translate(
+            -self.chin.x() + pose.gaze_x * self.eye_span * 0.025,
+            -self.chin.y()
+            + self.eye_span * (0.018 * pose.gaze_y + 0.032 * pose.shy - 0.017 * pose.surprised),
+        )
+
+    @property
+    def eye_span(self):
+        return self.eyes[1].iris.center().x() - self.eyes[0].iris.center().x()
+
+    def _features(self, p, pose):
+        for eye in self.eyes:
+            eye.paint(p, self.atlas, pose)
+            if pose.shy + pose.happy > 0.02:
+                cheek = QPointF(eye.iris.center().x(), eye.iris.bottom() + eye.iris.height() * 0.22)
+                blush = QRadialGradient(cheek, eye.iris.width() * 0.5)
+                blush.setColorAt(0, QColor(243, 66, 81, int(127 * pose.shy + 50 * pose.happy)))
+                blush.setColorAt(1, QColor(255, 124, 106, 0))
+                p.fillRect(self.head, blush)
+        if pose.mouth > 0.04:
+            p.save()
+            p.translate(self.mouth)
+            size = self.mouth_width / 36
+            p.scale(size, size)
+            p.translate(0, -3)
+            _mouth(p, pose)
+            p.restore()
+
+    def _paint(self, p, face):
+        pose = face if face.motion else Pose()
+        p.save()
+        p.translate(CANVAS.center().x(), 395)
+        factor = min(309 / self.stage.width(), 385 / self.stage.height())
+        p.scale(factor, factor)
+        p.rotate(0.18 * pose.lean - 0.32 * pose.gesture)
+        p.scale(1, 1 - 0.0013 * pose.lift)
+        p.translate(-self.stage.center().x(), -self.stage.bottom())
+        # Back accessories, long hair, torso and front bangs in depth order.
+        p.drawImage(self.body, self.atlas, self.body)
+        p.save()
+        self._head_transform(p, pose)
+        p.drawImage(self.head, self.atlas, self.head)
+        p.restore()
+        p.save()
+        p.setClipPath(self.front_body)
+        p.drawImage(self.body, self.atlas, self.body)
+        p.restore()
+        self._head_transform(p, pose)
+        p.setClipPath(self.front_head)
+        p.drawImage(self.head, self.atlas, self.head)
+        self._features(p, face)
+        p.restore()
+
+
+def read_rig(name: str, atlas: QImage, data: dict) -> Atlas:
     def values(key, n):
         value = data.get(key)
         if n == 1:
@@ -227,13 +344,82 @@ def read_rig(name: str, atlas: QImage, data: dict) -> Rig:
         min(r.width(), r.height()) < 1 or not QRectF(atlas.rect()).contains(r) for r in (head, body)
     ) or head.intersects(body):
         raise ValueError("头部和身体必须在图集内且互不重叠。")
-    scale, gap, width = (values(key, 1)[0] for key in ("head_scale", "eye_gap", "eye_width"))
+
+    def polygon(key, rect):
+        points = data.get(key)
+        if not isinstance(points, list) or not 3 <= len(points) <= 128:
+            raise ValueError("遮罩需要 3 至 128 个有效顶点。")
+        result = QPainterPath()
+        for i, xy in enumerate(points):
+            if (
+                not isinstance(xy, list)
+                or len(xy) != 2
+                or not all(type(a) in (int, float) and 0 <= a <= 2048 for a in xy)
+            ):
+                raise ValueError("遮罩顶点无效。")
+            pt = QPointF(*xy)
+            if not rect.contains(pt):
+                raise ValueError("遮罩顶点超出部件范围。")
+            if i:
+                result.lineTo(pt)
+            else:
+                result.moveTo(pt)
+        result.closeSubpath()
+        if result.boundingRect().isEmpty():
+            raise ValueError("遮罩不能为空。")
+        return result
+
+    def eye(side):
+        iris = QRectF(*values(side + "_iris", 4))
+        lid = polygon(side + "_lid", head)
+        tones = data.get(side + "_tones")
+        if (
+            iris.isEmpty()
+            or not head.contains(iris)
+            or not isinstance(tones, list)
+            or len(tones) != 2
+            or not all(isinstance(c, str) and QColor.isValidColorName(c) for c in tones)
+        ):
+            raise ValueError("请检查眼部遮罩和颜色。")
+        return EyeMask(iris, lid, (QColor(tones[0]), QColor(tones[1])))
+
+    chin, neck = point("chin", head), point("neck", body)
+    scale = values("head_scale", 1)[0]
+    if not 0.05 <= scale <= 5:
+        raise ValueError("头部比例无效。")
+    if data["format"] == "butler-doll-1":
+        stage = QRectF(*values("stage", 4))
+        eyes = (eye("left"), eye("right"))
+        mouth = point("mouth", head)
+        mouth_width = values("mouth_width", 1)[0]
+        if (
+            min(stage.width(), stage.height()) < 1
+            or not stage.contains(neck)
+            or eyes[0].iris.right() >= eyes[1].iris.left()
+            or not 1 <= mouth_width <= head.width()
+        ):
+            raise ValueError("请检查渲染范围、双眼顺序和嘴型宽度。")
+        return Doll(
+            name,
+            atlas,
+            head,
+            body,
+            chin,
+            neck,
+            scale,
+            stage,
+            polygon("front_head", head),
+            polygon("front_body", body),
+            eyes,
+            mouth,
+            mouth_width,
+        )
+    gap, width = (values(key, 1)[0] for key in ("eye_gap", "eye_width"))
     color = data.get("eye_color")
     if not isinstance(color, str) or not QColor.isValidColorName(color):
         raise ValueError("缺少有效的瞳色。")
-    if not (0.05 <= scale <= 5 and 1 <= width < gap and width + gap <= head.width()):
+    if not (1 <= width < gap and width + gap <= head.width()):
         raise ValueError("头部比例或眼睛间距无效。")
-    chin, neck = point("chin", head), point("neck", body)
     eyes, nose, mouth = (point(key, head) for key in ("eyes", "nose", "mouth"))
     if (
         neck.y() >= body.bottom()
