@@ -470,7 +470,7 @@ async def run_cases(trial, requested):
                 passed &= (await trial.question(kind))["correct"]
             else:
                 digits = str(1000 + secrets.randbelow(9000))
-                fixture = {"zoom": "pointer", "locate": "image"}.get(kind, kind)
+                fixture = "image" if kind == "locate" else kind
                 async with card(fixture, digits) as target:
                     await trial.share(target.window)
                     passed &= (await trial.question(kind, digits))["correct"]

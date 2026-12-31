@@ -80,3 +80,22 @@ async def test_output_only_and_live_mute_interrupt_switch_hangup(app, rvc):
     assert meter.generation > gen
     await app.runtime.hangup()
     assert meter.sample(monotonic()) == (0, 0)
+
+
+def test_thirty_minutes_of_virtual_playout_do_not_accumulate_or_drift():
+    meter = Playout()
+    speech, silence = pcm(4800), pcm(15)
+    for index in range(30 * 60 * 50):
+        now = 500 + index * 0.02
+        if index % 3000 == 0:
+            meter.reset()
+        meter.written(
+            meter.generation, speech if index % 50 < 30 else silence, 24000, now, now + 0.020, 0.08
+        )
+        opening, _ = meter.sample(now + 0.081)
+        if index % 50 == 0:
+            assert opening > 0.4
+        elif index % 50 == 49:
+            assert opening == 0
+    assert len(meter._levels) <= 80
+    assert abs(meter._levels[-1].end - 2300.08) < 0.001

@@ -33,7 +33,11 @@ class Playout:
         # Schedule the first sample and keep adjacent writes in stream order.
         start = max(started, finished - duration) + latency
         previous = self._levels[-1] if self._levels else None
-        if previous and start - 0.045 < previous.end <= start + 1:
+        if previous and previous.end > start + 1:
+            # A driver clock jump must not leave future speech behind newer blocks.
+            self._levels = ()
+            previous = None
+        if previous and start - 0.045 < previous.end:
             start = max(previous.end, start)
             value = previous.opening
         else:

@@ -85,6 +85,9 @@ async def _browser():
             "--disable-component-update",
             "--disable-background-networking",
             "--disable-background-mode",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-features=CalculateNativeWinOcclusion",
             "--host-resolver-rules=MAP * ~NOTFOUND",
             "--force-renderer-accessibility=complete",
             "--window-size=600,400",
@@ -102,6 +105,19 @@ async def _browser():
                     await asyncio.sleep(0.1)
                 else:
                     pytest.fail("Could not verify a separate browser process")
+            # Expose only this dedicated fixture. A background browser can omit
+            # its document or put the target behind another application.
+            assert _owned_page(child.pid, marker) == target
+            user = ctypes.WinDLL("user32")
+            user.SetWindowPos.argtypes = (
+                wintypes.HWND,
+                wintypes.HWND,
+                *([ctypes.c_int] * 4),
+                wintypes.UINT,
+            )
+            assert user.SetWindowPos(
+                target.hwnd, -1, 0, 0, 0, 0, 0x13
+            )  # no activation, move or resize
             await asyncio.sleep(1.2)
             assert _owned_page(child.pid, marker) == target
             yield target
@@ -115,11 +131,14 @@ async def _browser():
 async def test_editor_reads_only_selected_number():
     async with card("selection", "2789") as editor:
         async with asyncio.timeout(6):
-            print(
-                "Synthetic editor foreground",
-                windows._user.GetForegroundWindow() == editor.window.hwnd,
-            )
+            focused = windows._user.GetForegroundWindow() == editor.window.hwnd
+            print("Synthetic editor foreground", focused)
             selected = await observe(editor.window, "get_selection")
+            if not focused and windows._user.GetForegroundWindow() != editor.window.hwnd:
+                assert selected == {"status": "outside_window"}
+                pytest.skip(
+                    "Verified rejection. Windows did not grant the editor foreground focus."
+                )
             assert selected == {"status": "ok", "text": "2789", "truncated": False}
     assert not windows.valid(editor.window)
 

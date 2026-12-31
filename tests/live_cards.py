@@ -42,7 +42,9 @@ def _show(kind, digits):
         layout.addWidget(button)
         widget.adjustSize()
         widget.move(app.primaryScreen().availableGeometry().center() - widget.rect().center())
-    elif kind == "pointer":
+    elif kind in ("pointer", "zoom"):
+        if kind == "zoom":
+            layout.setContentsMargins(380, 290, 380, 290)
         button = QPushButton(f"导出 {digits}")
         button.setFixedSize(250, 96)
         button.setStyleSheet("border: 3px solid #1760bf; background: #ebf5ff")
@@ -119,7 +121,7 @@ class Card:
 async def card(kind: str, digits: str):
     """Yield a live child window containing only synthetic test data."""
     if (
-        kind not in ("pointer", "selection", "image", "guide")
+        kind not in ("pointer", "selection", "image", "guide", "zoom")
         or len(digits) != 4
         or not digits.isdecimal()
     ):
