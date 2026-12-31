@@ -16,14 +16,22 @@ from .ui import MainWindow
 class Desktop(QObject):
     changed = Signal(str, tuple)
 
-    def __init__(self, window: MainWindow):
+    def __init__(self, window: MainWindow, *, pet_settings=None):
         super().__init__()
         self.window = window
         from .guide import GuideOverlay
 
         self.overlay = GuideOverlay(self)
         self.overlay.target_changed.connect(self._target)
-        self._point = None
+        self.companion = None
+        try:
+            from .companion import Companion
+
+            self.companion = Companion(window, pet_settings)
+        except Exception:
+            window.pet_enabled.setDisabled(True)
+            window.pet_menu.setDisabled(True)
+            window.pet_menu.setText("桌宠不可用")
         window.guides.toggled.connect(self._enable_guides)
         window.clear_guide.clicked.connect(self._clear)
         window.mute_requested.connect(self._clear)
@@ -47,7 +55,8 @@ class Desktop(QObject):
             getattr(window, name + "_requested").connect(partial(self.request, name))
 
     def _target(self, point):
-        self._point = point
+        if self.companion:
+            self.companion.point = point
         self.window.clear_guide.setEnabled(point is not None)
 
     def _enable_guides(self, enabled):
@@ -77,6 +86,8 @@ class Desktop(QObject):
             return
         shown = False
         try:
+            if self.companion:
+                self.companion.avoid(mark.rect)
             shown = self.overlay.show_target(mark.window, mark.bounds, mark.rect, mark.style)
         except Exception:
             self.overlay.clear()
@@ -88,12 +99,18 @@ class Desktop(QObject):
 
     def shutdown(self) -> None:
         self.overlay.clear()
+        if self.companion:
+            self.companion.shutdown()
         if self._thread.is_alive():
             self.request("quit")
         self._thread.join()
 
     @Slot(str, tuple)
     def _render(self, name: str, args: tuple) -> None:
+        if self.companion and args:
+            self.companion.animation.event(name, args[0])
+        if name == "playout":
+            return
         if name == "guide":
             self._mark(*args)
             return

@@ -166,7 +166,7 @@ class PetWindow(QWidget):
         self._default_position()
         self._remember()
 
-    def _avoid_target(self, target):
+    def avoid_target(self, target):
         if self._drag is not None:
             return
         if target is None:
@@ -231,7 +231,9 @@ class PetWindow(QWidget):
             self._pose.rest()
         self.update()
 
-    def set_pose(self, mode: str, mouth: float, expression: str, target: tuple | None):
+    def set_pose(
+        self, mode: str, mouth: float, expression: str, target: tuple | None, *, gaze=True
+    ):
         if not self.isVisible():
             return
         now = monotonic()
@@ -245,7 +247,9 @@ class PetWindow(QWidget):
                 self.update()
         if self._covered:
             return
-        self._avoid_target(target)
+        self.avoid_target(target)
+        if not gaze:
+            target = None
         pose = self._pose
         dt = min(now - self._last, 0.25)
         self._last = now

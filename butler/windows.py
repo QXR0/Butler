@@ -187,9 +187,17 @@ def _read_ranges(ranges, limit: int, empty: str) -> dict:
     return {"status": "ok", "text": text[:limit], "truncated": len(text) > limit or count > 32}
 
 
-def _check_hit(hwnd, point):
+def _check_hit(hwnd, point, *, guide=False):
     hit = _user.WindowFromPhysicalPoint(point)
-    _check(hit and _user.GetAncestor(hit, 2) == hwnd, "outside_window")
+    root = hit and _user.GetAncestor(hit, 2)
+    if guide and root and root != hwnd:
+        # The renderer can move its own pet, then rechecks all nine hit points
+        # before acknowledging the mark. Never use this exception for reads.
+        owner = w.DWORD()
+        _user.GetWindowThreadProcessId(root, byref(owner))
+        if owner.value and owner.value == os.getppid():
+            return
+    _check(root == hwnd, "outside_window")
 
 
 def _pointer(hwnd):
@@ -320,7 +328,7 @@ class _Reader:
             frame[0] <= left < right <= frame[2] and frame[1] <= top < bottom <= frame[3],
             "outside_window",
         )
-        _check_hit(self.window.hwnd, w.POINT((left + right) // 2, (top + bottom) // 2))
+        _check_hit(self.window.hwnd, w.POINT((left + right) // 2, (top + bottom) // 2), guide=True)
         self._inside(element)
         _check(frame_bounds(self.window) == frame, "window_changed")
         return {"status": "ok", "bounds": (left, top, right, bottom)}

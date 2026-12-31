@@ -34,7 +34,15 @@ def _show(kind, digits):
     widget.setStyleSheet("background: white; color: #132544; font: 24px 'Microsoft YaHei UI'")
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
-    if kind == "pointer":
+    if kind == "guide":
+        layout.setContentsMargins(96, 72, 96, 72)
+        button = QPushButton("导出")
+        button.setFixedSize(176, 70)
+        button.setStyleSheet("border: 3px solid #1760bf; background: #ebf5ff")
+        layout.addWidget(button)
+        widget.adjustSize()
+        widget.move(app.primaryScreen().availableGeometry().center() - widget.rect().center())
+    elif kind == "pointer":
         button = QPushButton(f"导出 {digits}")
         button.setFixedSize(250, 96)
         button.setStyleSheet("border: 3px solid #1760bf; background: #ebf5ff")
@@ -110,7 +118,11 @@ class Card:
 @asynccontextmanager
 async def card(kind: str, digits: str):
     """Yield a live child window containing only synthetic test data."""
-    if kind not in ("pointer", "selection", "image") or len(digits) != 4 or not digits.isdecimal():
+    if (
+        kind not in ("pointer", "selection", "image", "guide")
+        or len(digits) != 4
+        or not digits.isdecimal()
+    ):
         raise ValueError("Use pointer, selection or image with four digits")
     env = {**os.environ, "__PYVENV_LAUNCHER__": sys.executable, "QT_QPA_PLATFORM": "windows"}
     env.pop("GOOGLE_API_KEY", None)

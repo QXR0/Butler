@@ -30,6 +30,7 @@ from pipecat.transports.local.audio import LocalAudioTransportParams
 from pipecat.utils.types import NOT_GIVEN
 from pipecat.workers.runner import WorkerRunner
 
+from .animation import Playout
 from .live_audio import DEVICE_ERROR, CaptureGate, Microphone, Speaker, list_devices
 from .screen import INSTRUCTIONS, TOOLS, ScreenShare, declarations
 
@@ -250,6 +251,7 @@ class LiveCall:
         self.processor = processor
         self.on_connected, self.on_status = on_connected, on_status
         self.screen = ScreenShare(on_screen)
+        self.playout = Playout()
         self.stopped = asyncio.Event()
         self._gate = CaptureGate()
         self._muted = False
@@ -281,6 +283,7 @@ class LiveCall:
 
     def _request_stop(self):
         self.stopped.set()
+        self.playout.reset()
         self.screen.disconnect()
         self._gate.enable(False)
 
@@ -318,7 +321,7 @@ class LiveCall:
             output_device_index=self.output_id,
         )
         microphone = Microphone(audio, params, self._gate, self.stopped)
-        speaker = Speaker(audio, params, self.stopped)
+        speaker = Speaker(audio, params, self.stopped, self.playout)
         worker = PipelineWorker(
             Pipeline([microphone, gemini, self.processor, speaker]),
             enable_rtvi=False,

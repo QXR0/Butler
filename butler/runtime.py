@@ -134,6 +134,7 @@ class Runtime:
                 on_status=reconnecting,
                 on_screen=self.emit,
             )
+            self.emit("playout", self._call.playout)
             self._call.screen.guidance.enabled = self._guides_enabled
             await self._call.run()
             if not self._ending:

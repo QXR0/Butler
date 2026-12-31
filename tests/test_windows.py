@@ -69,6 +69,7 @@ def desktop(monkeypatch):
     )
     user = NS(
         GetPhysicalCursorPos=lambda p: True,
+        GetWindowThreadProcessId=lambda hwnd, pid: 0,
         WindowFromPhysicalPoint=lambda p: WINDOW.hwnd,
         GetForegroundWindow=lambda: WINDOW.hwnd,
         GetAncestor=lambda hwnd, kind: hwnd,
@@ -280,3 +281,12 @@ def test_provider_failure_and_window_closure_discard_text(desktop, monkeypatch):
     assert win.read(WINDOW, "get_selection") == {"status": "unavailable"}
     monkeypatch.setattr(win, "_identity", Mock(side_effect=[IDENTITY, None]))
     assert win.read(WINDOW, "inspect_pointer") == {"status": "unavailable"}
+
+
+def test_only_guidance_can_defer_parent_window_occlusion_to_qt(control, monkeypatch):
+    monkeypatch.setattr(win.os, "getppid", lambda: 123)
+    control.user.GetWindowThreadProcessId = lambda hwnd, pid: setattr(pid._obj, "value", 123)
+    control.user.WindowFromPhysicalPoint = lambda _: 99
+    assert win.read(WINDOW, "locate_control", "播放")["status"] == "ok"
+    assert win.read(WINDOW, "inspect_pointer")["status"] == "outside_window"
+    assert win.pointer_position(WINDOW) is None

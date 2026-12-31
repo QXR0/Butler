@@ -1,7 +1,7 @@
 """A real Qt event loop talks to a real background Pipecat loop in this smoke test."""
 
 from google.genai import live as sdk
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 
 from butler import live, windows
@@ -24,7 +24,7 @@ def pump_until(predicate):
     assert predicate()
 
 
-def test_window_close_during_call_releases_devices_and_worker(monkeypatch):
+def test_window_close_during_call_releases_devices_and_worker(monkeypatch, tmp_path):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     audio, wire = FakePortAudio(), FakeWebSocket()
@@ -38,11 +38,18 @@ def test_window_close_during_call_releases_devices_and_worker(monkeypatch):
     monkeypatch.setattr(windows, "list_windows", lambda: [target])
     monkeypatch.setattr(windows, "valid", lambda item: item == target)
     window = MainWindow()
-    desktop = Desktop(window)
+    settings = QSettings(str(tmp_path / "pet.ini"), QSettings.Format.IniFormat)
+    settings.setValue("builtin", True)
+    desktop = Desktop(window, pet_settings=settings)
     window.show()
     try:
         pump_until(window.start.isEnabled)
         assert not audio.opened and not wire.setups
+        assert desktop.companion.pet.isVisible()
+        window.pet_enabled.click()
+        assert not desktop.companion.pet.isVisible()
+        window.pet_enabled.click()
+        assert desktop.companion.pet.isVisible()
         window.start.click()
         pump_until(lambda: "已接通" in window.status.text())
         window.choose_window.click()
@@ -60,5 +67,6 @@ def test_window_close_during_call_releases_devices_and_worker(monkeypatch):
         desktop.shutdown()
         app.processEvents()
     assert not desktop._thread.is_alive()
+    assert not desktop.companion.pet.isVisible()
     assert wire.closed == 1 and len(wire.setups) == 1
     assert len(audio.opened) == 2 and all(s["closed"] for s in audio.opened)

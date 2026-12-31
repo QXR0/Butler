@@ -27,6 +27,9 @@ from tests.fake_live import FakePortAudio
 from tests.live_cards import card
 
 PROMPTS = {
+    "guide": "请在共享的窗口上帮我圈出名称是导出的按钮。圈好后说导出。",
+    "zoom": "请获取鼠标附近的局部高清截图，逐位读出按钮上的四个数字。",
+    "locate": "请重新截图，用箭头指向蓝框内的整组数字，再逐位读出数字。",
     "pointer": "我鼠标指着的按钮叫什么？只读按钮名称和编号。",
     "selection": "请逐位读出我现在选中的数字。",
     "image": "请重新截图，逐位读出蓝框中的数字。",
@@ -132,6 +135,7 @@ class Devices(FakePortAudio):
 
 class Trial:
     def __init__(self, clips, rvc):
+        self.visuals = None
         self.clips = clips
         self.route = "rvc" if rvc else "original"
         self.audio = Devices()
@@ -150,11 +154,19 @@ class Trial:
             processor=self.playback,
             on_connected=self.ready.set,
             on_status=lambda _: print("reconnecting", flush=True),
-            on_screen=lambda *event: self.events.put_nowait(event),
+            on_screen=self.on_screen,
         )
         self.reset()
 
+    def on_screen(self, name, *args):
+        if name in ("windows", "shared"):
+            self.events.put_nowait((name, *args))
+        if self.visuals:
+            self.visuals.event(name, *args)
+
     def reset(self):
+        if self.visuals:
+            self.visuals.reset()
         self.audio.out.clear()
         self.transcript = ""
         self.tools = []
@@ -313,7 +325,24 @@ class Trial:
             voice=ms(self.audio.out[0], end),
             read=ms(self.result[0][1], self.tools[0][1]) if self.result else None,
         )
-        if expected:
+        if self.visuals:
+            result.update(self.visuals.score(self.audio.out))
+        if kind == "guide":
+            result["correct"] = (
+                result["tools"] == ["guide_control"]
+                and result["states"] == ["ok"]
+                and "导出" in raw
+                and result.get("gaze", False)
+                and not result["images"]
+            )
+        elif kind == "locate":
+            result["correct"] = (
+                result["tools"] == ["look_at_screen", "guide_image"]
+                and result["states"] == ["image_attached", "ok"]
+                and digits == expected
+                and result.get("gaze", False)
+            )
+        elif expected:
             result.update(
                 digit_count=len(digits),
                 contains=expected in digits,
@@ -327,11 +356,12 @@ class Trial:
                 "pointer": "inspect_pointer",
                 "selection": "get_selection",
                 "image": "look_at_screen",
+                "zoom": "zoom_pointer",
             }
             result["correct"] = (
                 result["tools"] == [wanted[kind]]
-                and result["states"] == ["image_attached" if kind == "image" else "ok"]
-                and result["images"] == int(kind == "image")
+                and result["states"] == ["image_attached" if kind in ("image", "zoom") else "ok"]
+                and result["images"] == int(kind in ("image", "zoom"))
                 and digits == expected
                 and (kind != "pointer" or "导出" in raw)
             )
@@ -414,6 +444,8 @@ class Trial:
             )
         else:
             result["ok"] &= not self.tools
+        if self.visuals:
+            result.update(self.visuals.score(self.audio.out, clears[0] if clears else None))
         print(self.route, json.dumps(result), flush=True)
         return result
 
@@ -438,7 +470,8 @@ async def run_cases(trial, requested):
                 passed &= (await trial.question(kind))["correct"]
             else:
                 digits = str(1000 + secrets.randbelow(9000))
-                async with card(kind, digits) as target:
+                fixture = {"zoom": "pointer", "locate": "image"}.get(kind, kind)
+                async with card(fixture, digits) as target:
                     await trial.share(target.window)
                     passed &= (await trial.question(kind, digits))["correct"]
                     while kind == "image" and cases and cases[0] == "image":
@@ -482,11 +515,18 @@ async def run(args, clips):
     groups = [args.routes] if args.switch else [[route] for route in args.routes]
     for first, *rest in groups:
         trial = Trial(clips, first == "rvc")
-        async with trial.connected():
-            passed &= await run_cases(trial, args.cases)
-            for route in rest:
-                await trial.select_route(route)
+        if args.pet:
+            from tests.live_visuals import Visuals
+
+            trial.visuals = Visuals(trial)
+        with ExitStack() as resources:
+            if trial.visuals:
+                resources.enter_context(trial.visuals)
+            async with trial.connected():
                 passed &= await run_cases(trial, args.cases)
+                for route in rest:
+                    await trial.select_route(route)
+                    passed &= await run_cases(trial, args.cases)
         m = trial.playback.metrics
         passed &= not (m.queue_drops or m.server_dropped_samples or m.voice_failures)
     return passed
@@ -502,11 +542,26 @@ if __name__ == "__main__":
     parser.add_argument(
         "--cases",
         nargs="+",
-        choices=["chat", "pointer", "selection", "image", "cut", "image_cut"],
+        choices=[
+            "chat",
+            "guide",
+            "locate",
+            "zoom",
+            "pointer",
+            "selection",
+            "image",
+            "cut",
+            "image_cut",
+        ],
         default=["chat", "pointer", "selection", "image", "image", "cut"],
     )
     parser.add_argument("--switch", action="store_true", help="Use one call for all routes")
+    parser.add_argument(
+        "--pet", action="store_true", help="Show the real pet and guide during synthetic speech"
+    )
     args = parser.parse_args()
+    if not args.pet and set(args.cases) & {"guide", "locate"}:
+        parser.error("Visual guidance requires --pet")
     try:
         passed = asyncio.run(run(args, speech()))
     except live.LiveError as error:
